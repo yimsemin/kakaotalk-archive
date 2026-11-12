@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="목록을 순회해 내보낸 뒤 저장한다")
     run.add_argument("--cloud", type=Path, required=True, help="톡클라우드 스냅샷 JSON")
     run.add_argument("--limit", type=int, help="처리할 최대 행 수(시험용)")
+    run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
     snap = sub.add_parser("snapshot", help="톡클라우드에서 방 목록·첨부 파일명 스냅샷을 모은다")
     snap.add_argument("--out", type=Path, default=Path("archive/cloud_snapshot.json"))
@@ -84,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         from .ui import UiError, walk_and_export  # Windows 전용 의존성은 순회할 때만 불러온다
 
         try:
-            walk = walk_and_export(args.archive / "_inbox", args.limit)
+            walk = walk_and_export(args.archive / "_inbox", args.limit, max_seconds=args.max_minutes * 60 if args.max_minutes else None)
         except UiError as exc:
             print(f"중단: {exc}", file=sys.stderr)
             return 2

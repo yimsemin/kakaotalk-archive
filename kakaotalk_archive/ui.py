@@ -120,14 +120,15 @@ def _open_selected(main):
     return _wait(new_room, 4.0)
 
 
-def _export(room, target: Path) -> bool:
-    """방 창에서 Ctrl+S로 대화를 target에 저장한다. 저장되면 True."""
+def _export(room, target: Path) -> tuple[bool, bool]:
+    """방 창에서 Ctrl+S로 대화를 target에 저장한다. (저장됨, 저장 대화상자를 봤는지)를 돌려준다.
+    대화상자를 못 본 경우에만 다시 시도해야 한다(저장이 이미 시작됐으면 Ctrl+S를 또 누르면 안 된다)."""
     room.set_focus()
     time.sleep(0.4)
     keyboard.send_keys("^s")
     dialog = _wait(lambda: next(iter(Desktop(backend="win32").windows(title="다른 이름으로 저장")), None), 4.0)
     if dialog is None:
-        return False
+        return False, False
     keyboard.send_keys("^a")
     keyboard.send_keys(str(target.resolve()), pause=0.02, with_spaces=True)
     keyboard.send_keys("{ENTER}")
@@ -136,10 +137,22 @@ def _export(room, target: Path) -> bool:
         if not target.exists():
             return False
         size = target.stat().st_size
-        time.sleep(0.5)
+        time.sleep(1.0)
         return size > 0 and size == target.stat().st_size
 
-    return bool(_wait(stable, 15.0, 0.3))
+    return bool(_wait(stable, 90.0, 0.5)), True  # 큰 방은 저장에 오래 걸린다
+
+
+def _recover(main) -> None:
+    """남은 저장 대화상자·방 창을 닫고 목록에 포커스를 되돌린다(열기·저장이 실패한 뒤 키 입력이 엉뚱한 곳으로 가지 않게)."""
+    for dialog in Desktop(backend="win32").windows(title="다른 이름으로 저장"):
+        ctypes.windll.user32.PostMessageW(dialog.handle, WM_CLOSE, 0, 0)
+    for win in Desktop(backend="uia").windows(class_name=ROOM_CLASS):
+        if win.handle != main.handle and win.is_visible():
+            ctypes.windll.user32.PostMessageW(win.handle, WM_CLOSE, 0, 0)
+    time.sleep(0.6)
+    main.set_focus()
+    _focus_list(main)
 
 
 def _close(room) -> None:
@@ -148,7 +161,7 @@ def _close(room) -> None:
         raise UiError("방 창을 닫지 못함 (완료 팝업이 남았을 수 있음)")
 
 
-def walk_and_export(inbox: Path, limit: int | None = None, log=print) -> WalkResult:
+def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_seconds: float | None = None) -> WalkResult:
     """'전체' 탭 목록을 Home부터 한 행씩 내려가며 안읽음이 아닌 방을 inbox/<번호>.txt로 내보낸다."""
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     inbox.mkdir(parents=True, exist_ok=True)
@@ -163,15 +176,27 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print) -> WalkRes
 
     previous_fp = None
     try:
-        while limit is None or result.rows < limit:
+        started = time.monotonic()
+        while (limit is None or result.rows < limit) and (max_seconds is None or time.monotonic() - started < max_seconds):
             img = main.capture_as_image()
             band = _selected_band(img)
             if band is None:
                 raise UiError(f"{result.rows}번째 행에서 선택 띠를 찾지 못함")
             fp = hashlib.md5(img.crop((66, band[0], img.size[0] - 5, band[1] + 1)).tobytes()).hexdigest()
-            if fp == previous_fp:
-                result.finished = True
-                break
+            if fp == previous_fp:  # 선택이 안 움직였다: 진짜 끝이거나 포커스를 잃은 것
+                for _ in range(3):
+                    _recover(main)
+                    keyboard.send_keys("{DOWN}")
+                    time.sleep(0.6)
+                    img = main.capture_as_image()
+                    band = _selected_band(img)
+                    if band is not None:
+                        fp = hashlib.md5(img.crop((66, band[0], img.size[0] - 5, band[1] + 1)).tobytes()).hexdigest()
+                        if fp != previous_fp:
+                            break
+                if band is None or fp == previous_fp:
+                    result.finished = True
+                    break
             previous_fp = fp
             result.rows += 1
             label = f"행 {result.rows}"
@@ -182,10 +207,15 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print) -> WalkRes
                 room = _open_selected(main) or _open_selected(main)  # 일시적으로 안 열리면 한 번 더
                 if room is None:
                     result.export_failures.append(label)
+                    _recover(main)
                 else:
                     label = room.window_text()
                     target = inbox / f"{result.rows:05d}.txt"
-                    ok = _export(room, target) or _export(room, target)  # 저장 대화상자가 안 뜨면 한 번 더
+                    ok, seen = _export(room, target)
+                    if not ok and not seen:
+                        ok, seen = _export(room, target)  # 저장 대화상자가 안 뜬 경우에만 한 번 더
+                    if not ok:
+                        _recover(main)
                     _close(room)
                     if ok:
                         result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
