@@ -14,11 +14,13 @@ from .store import load_existing, save_room
 
 @dataclass
 class Policy:
-    """mode "all": 제외 목록(방 ID)만 건너뜀. mode "allow": 허용 목록(방 ID)만 백업."""
+    """mode "all": 제외 목록(방 ID)만 건너뜀. mode "allow": 허용 목록(방 ID)만 백업.
+    match: 사용자가 정한 PC 방→클라우드 방 대응(키는 보고서의 PC 방 ID, 값은 클라우드 방 ID 또는 "none"=PC 전용)."""
 
     mode: str = "all"
     exclude: set[str] = field(default_factory=set)
     allow: set[str] = field(default_factory=set)
+    match: dict[str, str] = field(default_factory=dict)
 
     def includes(self, room_id: str) -> bool:
         if self.mode == "allow":
@@ -29,11 +31,12 @@ class Policy:
 def load_policy(path: Path) -> Policy:
     if not path.exists():
         return Policy()
-    table = tomllib.loads(path.read_text(encoding="utf-8")).get("backup", {})
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    table = data.get("backup", {})
     mode = table.get("mode", "all")
     if mode not in ("all", "allow"):
         raise SystemExit(f"{path}: [backup] mode는 'all' 또는 'allow'여야 합니다")
-    return Policy(mode, set(table.get("exclude", [])), set(table.get("allow", [])))
+    return Policy(mode, set(table.get("exclude", [])), set(table.get("allow", [])), dict(data.get("match", {})))
 
 
 @dataclass
@@ -46,7 +49,7 @@ class Report:
     removed_rooms: list[str] = field(default_factory=list)
     renamed_rooms: list[tuple[str, str]] = field(default_factory=list)
     merged_local: int = 0  # 클라우드 방으로 합쳐 정리한 PC ID 폴더 수
-    uncertain: list[str] = field(default_factory=list)  # 이름이 같은 PC 방이 여럿이라 이름만으로 맞춘 매칭이 불확실한 방
+    uncertain: list[tuple[str, str]] = field(default_factory=list)  # (제목, PC 방 ID) 이름이 같은 PC 방이 여럿이라 이름만으로 맞춘 매칭이 불확실한 방
 
     def markdown(self) -> str:
         out = [f"# 백업 보고서 ({datetime.now():%Y-%m-%d %H:%M})", ""]
@@ -59,7 +62,8 @@ class Report:
         for heading, rows in (
             ("클라우드에 없어 PC ID로 저장한 방", [f"{t} — {r}" for t, r in self.local]),
             ("저장하지 못한 방", [f"{t} — {r}" for t, r in self.skipped]),
-            ("매칭이 불확실한 방(이름이 같은 PC 방이 여럿, 파일명 근거 없음)", self.uncertain),
+            ('매칭이 불확실한 방(이름이 같은 PC 방이 여럿, 파일명 근거 없음). 맞는 클라우드 방을 아시면 config.local.toml의 [match]에 `<PC 방 ID> = "<클라우드 방 ID>"`(PC 전용이면 "none")를 적으세요',
+             [f"{t} ({lid})" for t, lid in self.uncertain]),
             ("새 클라우드 방", self.new_rooms),
             ("사라진 클라우드 방", self.removed_rooms),
             ("이름이 바뀐 방", [f"{a} → {b}" for a, b in self.renamed_rooms]),
@@ -141,6 +145,15 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
     matches: dict[Path, Match] = {}
     for path, ex in exports:
         title = ex.title or ""
+        if ex.local_id in policy.match:  # 사용자가 정한 대응이 가장 우선한다
+            chosen = policy.match[ex.local_id]
+            if chosen == "none":
+                matches[path] = Match(None, None, "사용자 설정으로 PC 전용")
+            elif chosen in cloud_by_id:
+                matches[path] = Match(cloud_by_id[chosen], "config", "")
+            else:
+                matches[path] = Match(None, None, "설정의 클라우드 방 ID를 스냅샷에서 찾지 못함")
+            continue
         known = state["pc"].get(ex.local_id) if ex.local_id else None
         if known and known["cloud"] in cloud_by_id:  # 이전 실행에서 정한 방은 이름이 같은 방이 새로 보여도 그대로 쓴다
             matches[path] = Match(cloud_by_id[known["cloud"]], known["evidence"], "")
@@ -196,9 +209,9 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
         if directory.is_dir() and room is not None and policy.includes(room.id):
             save_room(root, room, load_existing(directory), entry["evidence"], "", directory.name.split("_", 1)[0])
             report.merged_local += 1
-    for entry in state["pc"].values():
+    for lid, entry in state["pc"].items():
         if entry["cloud"] and entry["evidence"] == "unique-title" and len(pc_titles.get(entry["title"], ())) > 1:
-            report.uncertain.append(entry["title"])
+            report.uncertain.append((entry["title"], lid))
 
     _track_rooms(state, cloud, report)
     (root / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")

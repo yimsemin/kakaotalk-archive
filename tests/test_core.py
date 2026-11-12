@@ -209,7 +209,7 @@ def test_same_title_room_seen_in_a_later_run_does_not_duplicate_earlier_match(tm
 
     assert [s[:3] for s in report.saved] == [("c1", "철수", 0)]  # 처음 정한 방을 그대로 쓰고 중복 폴더를 만들지 않는다
     assert [d.name for d in root.glob("pc-*")] != [] and len(list(root.glob("pc-*"))) == 1  # 새 방만 PC ID로 저장
-    assert report.uncertain == ["철수"]
+    assert [t for t, _ in report.uncertain] == ["철수"] and report.uncertain[0][1].startswith("pc-")
     assert json.loads((root / "c1_철수" / "manifest.json").read_text(encoding="utf-8"))["messageCount"] == 4
 
 
@@ -233,3 +233,30 @@ def test_legacy_duplicate_local_folder_is_merged_into_cloud_folder(tmp_path):
     report = process_inbox(root, snap, Policy())
     assert report.merged_local == 1 and not dup.exists()
     assert json.loads((root / "c1_철수" / "manifest.json").read_text(encoding="utf-8"))["messageCount"] == 4
+
+
+def test_user_match_override_wins_and_none_keeps_room_local(tmp_path):
+    root = tmp_path / "archive"
+    inbox = root / "_inbox"
+    inbox.mkdir(parents=True)
+    local_id = parse_export(HEAD + BODY).local_id
+    snap = _snapshot(tmp_path, ("c1", "철수"), ("c2", "다른 이름"))
+
+    (inbox / "1.txt").write_text(HEAD + BODY, encoding="utf-8")
+    report = process_inbox(root, snap, Policy(match={local_id: "c2"}))  # 이름이 달라도 사용자가 정한 방으로 간다
+    assert report.saved[0][0] == "c2" and report.saved[0][3] == "config"
+    assert (root / "c2_다른 이름").is_dir()
+
+    root2 = tmp_path / "archive2"
+    (root2 / "_inbox").mkdir(parents=True)
+    (root2 / "_inbox" / "1.txt").write_text(HEAD + BODY, encoding="utf-8")
+    report = process_inbox(root2, snap, Policy(match={local_id: "none"}))  # 클라우드와 이름이 같아도 PC 전용으로 고정
+    assert report.local and not report.saved and len(list(root2.glob("pc-*"))) == 1
+
+
+def test_load_policy_reads_match_table(tmp_path):
+    from kakaotalk_archive.pipeline import load_policy
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[backup]\nmode = "all"\n\n[match]\n"pc-abc" = "c1"\n"pc-def" = "none"\n', encoding="utf-8")
+    assert load_policy(cfg).match == {"pc-abc": "c1", "pc-def": "none"}
