@@ -179,13 +179,13 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print) -> WalkRes
             if _is_unread(img, band):
                 result.skipped_unread += 1
             else:
-                room = _open_selected(main)
+                room = _open_selected(main) or _open_selected(main)  # 일시적으로 안 열리면 한 번 더
                 if room is None:
                     result.export_failures.append(label)
                 else:
                     label = room.window_text()
                     target = inbox / f"{result.rows:05d}.txt"
-                    ok = _export(room, target)
+                    ok = _export(room, target) or _export(room, target)  # 저장 대화상자가 안 뜨면 한 번 더
                     _close(room)
                     if ok:
                         result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
