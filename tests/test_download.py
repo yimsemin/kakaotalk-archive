@@ -8,6 +8,7 @@ from kakaotalk_archive.download import (
     AuthError,
     Budget,
     BudgetReached,
+    Fetched,
     Pacer,
     RateLimited,
     Stats,
@@ -23,14 +24,26 @@ quiet = lambda *_: None  # noqa: E731
 
 
 class Resp:
+    """서버 응답의 모양. wrap()이 실제 다운로더처럼 파일을 쓰고 Fetched로 바꾼다."""
+
     def __init__(self, status, data=b"", length=None, headers=None):
-        self.status, self._data = status, data
+        self.status, self.data = status, data
         self.headers = dict(headers or {})
         if length is not None:
             self.headers["content-length"] = str(length)
 
-    async def body(self):
-        return self._data
+
+def wrap(get):
+    """get(url)이 Resp를 돌려주는 비동기 함수를 download(url, dest) 모양으로 바꾼다."""
+
+    async def download(url, dest):
+        r = await get(url)
+        if r.status == 200:
+            dest.write_bytes(r.data)
+            return Fetched(200, r.headers, len(r.data), hashlib.sha256(r.data).hexdigest())
+        return Fetched(r.status, r.headers)
+
+    return download
 
 
 def seq(*responses):
@@ -42,14 +55,14 @@ def seq(*responses):
             raise r
         return r
 
-    return get
+    return wrap(get)
 
 
 def static(resp_for):
     async def get(url):
         return resp_for(url)
 
-    return get
+    return wrap(get)
 
 
 def sleeper(waits):
@@ -72,13 +85,13 @@ def test_attachment_name_is_stable_and_safe():
     assert attachment_name("1700000000000", "42", "a/b:c .pdf", "pdf") == name  # 실제 API는 createdAt을 문자열로 준다
 
 
-def test_fetch_retries_server_errors_but_stops_on_auth_and_404():
-    waits = []
+def test_fetch_retries_server_errors_but_stops_on_auth_and_404(tmp_path):
+    dest, waits = tmp_path / "a.part", []
     sleep = sleeper(waits)
-    assert asyncio.run(fetch_with_retry(seq(Resp(503), RuntimeError("net"), Resp(200, b"ok")), "u", sleep)) == b"ok"
-    assert waits == [2, 5]
+    res = asyncio.run(fetch_with_retry(seq(Resp(503), RuntimeError("net"), Resp(200, b"ok")), "u", dest, sleep))
+    assert res.size == 2 and dest.read_bytes() == b"ok" and waits == [2, 5]
     with pytest.raises(AuthError):
-        asyncio.run(fetch_with_retry(seq(Resp(403)), "u", sleep))
+        asyncio.run(fetch_with_retry(seq(Resp(403)), "u", dest, sleep))
     calls = []
 
     async def not_found(url):
@@ -86,7 +99,7 @@ def test_fetch_retries_server_errors_but_stops_on_auth_and_404():
         return Resp(404)
 
     with pytest.raises(RuntimeError):
-        asyncio.run(fetch_with_retry(not_found, "u", sleep))
+        asyncio.run(fetch_with_retry(wrap(not_found), "u", dest, sleep))
     assert len(calls) == 1  # 404는 재시도하지 않는다
 
 
@@ -119,11 +132,11 @@ def test_size_differing_from_metadata_is_saved_and_flagged(tmp_path):
     assert rec["size"] == 5 and rec["expectedSize"] == 11
 
 
-def test_truncated_transfer_is_retried_then_fails_without_saving(tmp_path, monkeypatch):
+def test_truncated_transfer_is_retried_then_fails_without_leftover(tmp_path, monkeypatch):
     monkeypatch.setattr("kakaotalk_archive.download.RETRY_WAITS", (0, 0, 0))
     s = asyncio.run(download_room(static(lambda url: Resp(200, b"abc", 10)), tmp_path, ROOM, "FILE", [item(1)], log=quiet))
     assert s.downloaded == 0 and "잘림" in s.failed[0]
-    assert not list((tmp_path / "rid_방" / "files").iterdir())
+    assert not list((tmp_path / "rid_방" / "files").iterdir())  # .part도 남기지 않는다
 
 
 def test_dry_run_counts_without_writing(tmp_path):
@@ -148,15 +161,15 @@ def test_pacer_jitters_slows_on_limit_and_recovers():
     assert pacer.delay == 2.0  # 잘 받으면 절반씩 되돌린다
 
 
-def test_retry_after_is_honored_and_slows_pacer():
+def test_retry_after_is_honored_and_slows_pacer(tmp_path):
     pacer, waits = Pacer(0.5), []
-    asyncio.run(fetch_with_retry(seq(Resp(429, headers={"retry-after": "30"}), Resp(200, b"ok")), "u", sleeper(waits), pacer))
+    asyncio.run(fetch_with_retry(seq(Resp(429, headers={"retry-after": "30"}), Resp(200, b"ok")), "u", tmp_path / "a.part", sleeper(waits), pacer))
     assert waits == [30.0] and pacer.delay == 1.0
 
 
-def test_persistent_429_stops_the_run():
+def test_persistent_429_stops_the_run(tmp_path):
     with pytest.raises(RateLimited):
-        asyncio.run(fetch_with_retry(static(lambda url: Resp(429)), "u", sleeper([])))
+        asyncio.run(fetch_with_retry(static(lambda url: Resp(429)), "u", tmp_path / "a.part", sleeper([])))
 
 
 def test_budget_stops_and_keeps_index_and_partial_stats(tmp_path):
@@ -180,7 +193,7 @@ def test_workers_download_concurrently_but_never_more_than_limit(tmp_path):
         return Resp(200, b"abc")
 
     items = [item(i) for i in range(1, 21)]
-    s = asyncio.run(download_room(get, tmp_path, ROOM, "FILE", items, log=quiet, workers=5))
+    s = asyncio.run(download_room(wrap(get), tmp_path, ROOM, "FILE", items, log=quiet, workers=5))
     assert s.downloaded == 20 and 2 <= peak[0] <= 5
     saved = json.loads((tmp_path / "rid_방" / "attachments.json").read_text(encoding="utf-8"))["files"]
     assert len(saved) == 20  # 동시에 받아도 기록이 빠지지 않는다
@@ -196,5 +209,5 @@ def test_rate_limit_stops_all_workers(tmp_path, monkeypatch):
 
     items = [item(i) for i in range(1, 30)]
     with pytest.raises(RateLimited):
-        asyncio.run(download_room(get, tmp_path, ROOM, "FILE", items, log=quiet, workers=5))
+        asyncio.run(download_room(wrap(get), tmp_path, ROOM, "FILE", items, log=quiet, workers=5))
     assert len(started) < 29 * 4  # 한 작업자의 429 이후 나머지도 새 항목을 시작하지 않는다

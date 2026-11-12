@@ -1,6 +1,7 @@
 """톡클라우드의 첨부(파일)·미디어(사진·동영상)를 방 폴더로 받는다. 읽기 전용이며 서버의 항목은 건드리지 않는다.
 
-로그인한 전용 프로필의 Chrome 안에서 목록을 조회하고 각 항목의 `url`을 같은 세션으로 받는다(세션 없이는 401).
+로그인한 전용 프로필의 Chrome 안에서 목록을 조회하고, 각 항목의 `url`은 그 세션의 쿠키(메모리에서만 사용, 파일로 저장하지 않음)로
+Python이 직접 디스크에 스트리밍해 받는다(큰 파일이 브라우저 드라이버 메모리를 거치면 메모리 부족으로 죽는다). 세션 없이는 401이다.
 방마다 `attachments.json`에 항목 ID별 이름·크기·SHA-256을 적어 이어받기와 검증에 쓴다.
 항목은 방 안에서 최대 `workers`개씩 동시에 받는다(기본 5). 요청마다 대기를 두고 429에는 속도를 늦추거나 멈춘다.
 """
@@ -10,6 +11,8 @@ import asyncio
 import hashlib
 import json
 import random
+import urllib.error
+import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +25,7 @@ from .store import room_dir
 VERTICALS = {"FILE": "files", "MEDIA": "media"}
 RETRY_WAITS = (2, 5, 15)  # 429·5xx·네트워크 오류 때 재시도 간격(초)
 MAX_WORKERS = 5
+CHUNK = 1 << 20  # 1MiB 단위로 디스크에 쓴다
 
 JS_ITEMS = """async ([api, vertical, chatId, joined, size, pauseMs]) => {
   const out = []; let offset = null;
@@ -53,6 +57,16 @@ class RateLimited(RuntimeError):
 
 class BudgetReached(RuntimeError):
     """--max-items/--max-gb에 도달해 정상적으로 멈춘다."""
+
+
+@dataclass
+class Fetched:
+    """다운로드 한 번의 결과. 200이면 파일이 dest에 완전히 쓰여 있고 size·sha256이 채워진다."""
+
+    status: int
+    headers: dict = field(default_factory=dict)  # 키는 소문자
+    size: int = 0
+    sha256: str = ""
 
 
 class Pacer:
@@ -103,46 +117,46 @@ class Stats:
     failed: list[str] = field(default_factory=list)  # "<방 ID> <종류> <항목 ID>: 사유"
 
 
-def _retry_after(resp) -> float | None:
-    value = (getattr(resp, "headers", None) or {}).get("retry-after")
+def _retry_after(headers: dict) -> float | None:
+    value = headers.get("retry-after")
     try:
         return max(0.0, min(300.0, float(value))) if value else None
     except ValueError:
         return None
 
 
-async def fetch_with_retry(get, url: str, sleep=asyncio.sleep, pacer: Pacer | None = None) -> bytes:
-    """get(url)은 status·headers와 비동기 body()를 가진 응답을 돌려준다.
-    401/403은 AuthError, 429·5xx·예외는 재시도한다(Retry-After가 있으면 그만큼 기다린다). 429가 끝내 이어지면 RateLimited."""
+async def fetch_with_retry(download, url: str, dest: Path, sleep=asyncio.sleep, pacer: Pacer | None = None) -> Fetched:
+    """download(url, dest)는 Fetched를 돌려주고 200이면 dest에 파일을 쓴다.
+    401/403은 AuthError, 429·5xx·예외·전송 끊김은 재시도한다(Retry-After가 있으면 그만큼 기다린다). 429가 끝내 이어지면 RateLimited."""
     last, limited = "", False
     for wait in (*RETRY_WAITS, None):
         wait_for = wait
         try:
-            resp = await get(url)
-            if resp.status in (401, 403):
-                raise AuthError(f"HTTP {resp.status}: 로그인이 필요합니다")
-            if resp.status == 200:
-                body = await resp.body()
-                declared = (getattr(resp, "headers", None) or {}).get("content-length")
-                if declared and int(declared) != len(body):  # 전송 중 끊김: 다시 받는다
-                    last, limited = f"잘림({len(body)}/{declared})", False
+            res = await download(url, dest)
+            if res.status in (401, 403):
+                raise AuthError(f"HTTP {res.status}: 로그인이 필요합니다")
+            if res.status == 200:
+                declared = res.headers.get("content-length")
+                if declared and int(declared) != res.size:  # 전송 중 끊김: 다시 받는다
+                    last, limited = f"잘림({res.size}/{declared})", False
                 else:
                     if pacer:
                         pacer.ok()
-                    return body
+                    return res
             else:
-                last, limited = f"HTTP {resp.status}", resp.status == 429
-                if resp.status != 429 and resp.status < 500:
+                last, limited = f"HTTP {res.status}", res.status == 429
+                if res.status != 429 and res.status < 500:
                     break  # 재시도해도 소용없는 응답(404 등)
                 if pacer:
                     pacer.slow_down()
-                hinted = _retry_after(resp)
+                hinted = _retry_after(res.headers)
                 if hinted is not None and wait is not None:
                     wait_for = max(wait, hinted)
         except AuthError:
             raise
         except Exception as exc:
             last, limited = type(exc).__name__, False
+        dest.unlink(missing_ok=True)  # 받다 만 파일은 남기지 않는다
         if wait_for is not None:
             await sleep(wait_for)
     if limited:
@@ -173,7 +187,7 @@ def pending(items: list[dict], index_part: dict, folder: Path) -> list[dict]:
     return todo
 
 
-async def download_room(get, root: Path, room: CloudRoom, kind: str, items: list[dict], log=print, dry_run: bool = False,
+async def download_room(download, root: Path, room: CloudRoom, kind: str, items: list[dict], log=print, dry_run: bool = False,
                         pacer: Pacer | None = None, budget: Budget | None = None, stats: Stats | None = None,
                         workers: int = 1) -> Stats:
     """방의 한 종류(files/media)를 받는다. 작업자 workers개가 항목을 나눠 받는다(이벤트 루프 하나라 기록은 한 번에 하나씩 갱신)."""
@@ -196,28 +210,29 @@ async def download_room(get, root: Path, room: CloudRoom, kind: str, items: list
         while queue and not stop:
             it = queue.popleft()
             name = attachment_name(it["createdAt"], it["id"], it["originalFileName"], it["extension"])
+            tmp = folder / (name + ".part")
             try:
                 if budget:
                     budget.check()
                 if pacer:
                     await pacer.wait()
-                body = await fetch_with_retry(get, it["url"], pacer=pacer)
-                tmp = folder / (name + ".part")
-                tmp.write_bytes(body)
+                res = await fetch_with_retry(download, it["url"], tmp, pacer=pacer)
                 tmp.replace(folder / name)
-                record = {"name": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(), "createdAt": it["createdAt"]}
-                if it["size"] and len(body) != int(it["size"]):
+                record = {"name": name, "size": res.size, "sha256": res.sha256, "createdAt": it["createdAt"]}
+                if it["size"] and res.size != int(it["size"]):
                     record["expectedSize"] = int(it["size"])  # 서버가 준 파일이 목록의 크기와 다르다(손상 아님, 검증 단계에서 의심으로 보고)
                     stats.size_differs += 1
                 part[it["id"]] = record
                 stats.downloaded += 1
-                stats.bytes += len(body)
+                stats.bytes += res.size
                 if budget:
-                    budget.add(len(body))
+                    budget.add(res.size)
             except (AuthError, RateLimited, BudgetReached) as exc:
+                tmp.unlink(missing_ok=True)
                 stop.append(exc)
                 return
             except Exception as exc:
+                tmp.unlink(missing_ok=True)
                 stats.failed.append(f"{room.id} {kind} {it['id']}: {exc}")
             done[0] += 1
             if done[0] % 100 == 0:
@@ -231,11 +246,30 @@ async def download_room(get, root: Path, room: CloudRoom, kind: str, items: list
     return stats
 
 
+def _stream(url: str, dest: Path, cookie: str, user_agent: str) -> Fetched:
+    """블로킹 다운로드. 본문을 1MiB씩 dest에 쓰며 SHA-256을 계산한다(메모리를 쓰지 않는다)."""
+    req = urllib.request.Request(url, headers={"Cookie": cookie, "User-Agent": user_agent, "Referer": BASE + "/"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            digest, size = hashlib.sha256(), 0
+            with open(dest, "wb") as out:
+                while chunk := resp.read(CHUNK):
+                    out.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+            return Fetched(resp.status, headers, size, digest.hexdigest())
+    except urllib.error.HTTPError as exc:
+        return Fetched(exc.code, {k.lower(): v for k, v in exc.headers.items()})
+
+
 async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy, limit_rooms: int | None,
                        dry_run: bool, headed: bool, log=print, delay: float = 0.5, max_items: int = 0, max_gb: float = 0,
                        workers: int = MAX_WORKERS) -> Stats:
     from playwright.async_api import async_playwright
 
+    for stale in root.glob("*/*/*.part"):  # 이전 실행이 비정상 종료하며 남긴 받다 만 파일
+        stale.unlink(missing_ok=True)
     total = Stats()
     pacer = Pacer(delay)
     budget = Budget(max_items, int(max_gb * 1e9))
@@ -272,8 +306,12 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
                 targets = targets[:limit_rooms]
             log(f"대상 {len(targets)}개 (방×종류), 동시 {min(workers, MAX_WORKERS)}개{' — 시험(받지 않음)' if dry_run else ''}")
 
-            async def get(url):
-                return await ctx.request.get(url, timeout=180_000)
+            user_agent = await page.evaluate("navigator.userAgent")
+
+            async def download(url: str, dest: Path) -> Fetched:
+                cookies = await ctx.cookies(url)  # 요청마다 현재 세션의 쿠키를 읽는다(메모리에서만 사용)
+                cookie = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
+                return await asyncio.to_thread(_stream, url, dest, cookie, user_agent)
 
             for n, (kind, r) in enumerate(targets, 1):
                 await pacer.wait()
@@ -285,7 +323,7 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
                 s = Stats()
                 stop = False
                 try:
-                    await download_room(get, root, room, kind, res["items"], log, dry_run, pacer, budget, stats=s, workers=workers)
+                    await download_room(download, root, room, kind, res["items"], log, dry_run, pacer, budget, stats=s, workers=workers)
                 except BudgetReached:
                     total.stopped, stop = "이번 실행의 상한(--max-items/--max-gb)에 도달해 멈춤. 다시 실행하면 이어서 받습니다", True
                 except RateLimited as exc:
