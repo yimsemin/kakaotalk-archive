@@ -65,16 +65,17 @@ def parse_file_names(payloads: list[dict]) -> set[str]:
     return {i["originalFileName"] for p in payloads for i in find_dicts(p, "originalFileName") if i["originalFileName"]}
 
 
-def collect_snapshot(profile: Path, out: Path, limit: int | None = None, log=print) -> dict:
+def collect_snapshot(profile: Path, out: Path, limit: int | None = None, log=print, headed: bool = False) -> dict:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(str(profile), channel="chrome", headless=False)
+        ctx = p.chromium.launch_persistent_context(str(profile), channel="chrome", headless=not headed)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto(f"{BASE}/file")
-            log("열린 Chrome 창에서 톡클라우드에 로그인하세요(로그인되어 있으면 그대로 기다리면 됩니다). 최대 5분 대기.")
-            end = time.time() + 300
+            if headed:
+                log("열린 Chrome 창에서 톡클라우드에 로그인하세요(로그인되어 있으면 그대로 기다리면 됩니다). 최대 5분 대기.")
+            end = time.time() + (300 if headed else 15)
             while time.time() < end:
                 try:
                     if page.url.startswith(BASE) and page.evaluate(JS_GET, f"{API}/user/info")["status"] == 200:
@@ -83,7 +84,7 @@ def collect_snapshot(profile: Path, out: Path, limit: int | None = None, log=pri
                     pass
                 time.sleep(2)
             else:
-                raise RuntimeError("로그인을 확인하지 못함")
+                raise RuntimeError("톡클라우드에 로그인되어 있지 않습니다. --headed로 실행해 로그인하세요")
 
             payloads = []
             for kind in ("FILE", "MEDIA"):

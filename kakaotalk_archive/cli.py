@@ -29,7 +29,14 @@ def main(argv: list[str] | None = None) -> int:
     snap.add_argument("--out", type=Path, default=Path("archive/cloud_snapshot.json"))
     snap.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     snap.add_argument("--limit", type=int, help="파일명을 모을 최대 방 수(시험용)")
-    proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
+    snap.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
+    dl = sub.add_parser("download", help="톡클라우드의 첨부 파일·사진·동영상을 방 폴더로 받는다(읽기 전용)")
+    dl.add_argument("--profile", type=Path, default=Path(".browser-profile"))
+    dl.add_argument("--room", action="append", help="이 방 ID만 받는다(여러 번 지정 가능)")
+    dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
+    dl.add_argument("--dry-run", action="store_true", help="받지 않고 개수·용량만 센다")
+    dl.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
+    proc =sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, required=True)
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
@@ -38,11 +45,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "snapshot":
         from .cloud import collect_snapshot  # Playwright는 이 명령에서만 불러온다
 
-        snapshot = collect_snapshot(args.profile, args.out, args.limit)
+        try:
+            snapshot = collect_snapshot(args.profile, args.out, args.limit, headed=args.headed)
+        except RuntimeError as exc:
+            print(f"중단: {exc}", file=sys.stderr)
+            return 2
         print(f"저장: {args.out} (방 {len(snapshot['rooms'])}개, 전체 수집 {'예' if snapshot['complete'] else '아니오(시험용)'})")
         return 0
 
     policy = load_policy(args.config)
+    if args.cmd == "download":
+        from .download import AuthError, run_download
+
+        try:
+            stats = run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed)
+        except AuthError as exc:
+            print(f"중단: {exc}", file=sys.stderr)
+            return 2
+        print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
+        for line in stats.failed[:30]:
+            print("  실패:", line)
+        return 1 if stats.failed else 0
+
     walk = None
     if args.cmd == "run":
         print(NOTICE)
