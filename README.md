@@ -10,6 +10,7 @@ uv sync
 uv run python -m kakaotalk_archive snapshot --headed   # 최초 1회: 전용 Chrome 창에서 톡클라우드에 로그인(이후는 --headed 없이 화면 없이 실행)
 uv run python -m kakaotalk_archive download --dry-run  # 받을 항목 수·용량만 센다
 uv run python -m kakaotalk_archive download            # 첨부·사진·동영상을 방 폴더로 받는다(--room <방 ID>로 한 방만)
+uv run python -m kakaotalk_archive download --max-gb 5 --delay 1   # 1회 상한(5GB)과 요청 간 대기(1초). 다시 실행하면 이어서 받는다
 uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json
 uv run python -m kakaotalk_archive process --cloud archive/cloud_snapshot.json  # 받아 둔 내보내기(archive/_inbox)만 저장
 uv run pytest
