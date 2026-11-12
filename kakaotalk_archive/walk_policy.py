@@ -1,0 +1,66 @@
+"""카카오톡 목록 순회의 정책(어디까지 내려갈지). 화면 조작과 분리해 두어 카카오톡 없이 테스트한다.
+
+목록은 최근 메시지 순이다. 지난번에 끝까지 확인한 시각(기준 시각) 이전에 마지막 메시지가 있는 방이 나오면 그 아래는 모두 이미 백업된
+방이므로 멈춘다. 전체 백업(--full)은 끝까지, 기간 지정(--since)은 그 날짜까지 내려간다.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+MARGIN = timedelta(minutes=2)  # 메시지 시각이 분 단위라 기준 시각 근처는 새 메시지로 보고 연다
+CONSECUTIVE = 3  # 안 바뀐 방이 이만큼 연달아 나와야 멈춘다(한 방의 이상한 시각 하나로 멈추지 않게)
+FAILURE_LIMIT = 5  # 열기·저장이 연속으로 이만큼 실패하면 계속하지 않고 중단한다
+
+
+def decide_stop_before(full: bool, since: datetime | None, covered_through: datetime | None) -> datetime | None:
+    """마지막 메시지가 이 시각보다 이전인 방이 연달아 나오면 멈춘다. None이면 목록 끝까지 간다.
+    전체 백업 → 끝까지. 기간 지정 → 그 날짜. 그 밖 → 지난번 완료한 순회의 기준 시각(없으면 첫 순회이므로 끝까지)."""
+    if full:
+        return None
+    if since is not None:
+        return since
+    if covered_through is None:
+        return None
+    return covered_through - MARGIN
+
+
+@dataclass
+class StopRule:
+    stop_before: datetime | None
+    skip_top: int = 0  # 맨 위에 고정(핀)한 방 등은 최근 순서가 아니라서 멈춤 판단에서 뺀다
+    unchanged: int = 0
+
+    def observe(self, row: int, newest: datetime | None) -> bool:
+        """방 하나를 내보낸 뒤 호출한다. 멈춰야 하면 True. row는 목록 맨 위가 1인 행 번호."""
+        if self.stop_before is None or newest is None or row <= self.skip_top:
+            return False
+        self.unchanged = self.unchanged + 1 if newest < self.stop_before else 0
+        return self.unchanged >= CONSECUTIVE
+
+
+def load_state(archive: Path) -> dict:
+    path = archive / "walk_state.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def covered_through(state: dict) -> datetime | None:
+    value = state.get("coveredThrough")
+    return datetime.fromisoformat(value) if value else None
+
+
+def record_pass(archive: Path, state: dict, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
+    """순회가 끝나면 기준 시각을 갱신한다. 갱신했으면 True.
+    목록 끝까지 갔거나 멈춤 규칙으로 끝난 순회만 인정한다. 기간 지정 순회는 지난 기준 시각보다 깊이 내려갔을 때만 인정한다
+    (그보다 얕으면 그 아래 방은 확인하지 않았으므로 기준 시각을 앞으로 옮길 수 없다)."""
+    if not completed:
+        return False
+    previous = covered_through(state)
+    if since is not None and not full and (previous is None or since > previous):
+        return False
+    state["coveredThrough"] = started_at.isoformat(timespec="seconds")
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / "walk_state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+    return True

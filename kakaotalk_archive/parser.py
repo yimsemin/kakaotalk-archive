@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from difflib import SequenceMatcher
 
 # 날짜 구분선은 요일까지 포함한 형식만 인식한다(구분선을 흉내 낸 본문 줄 방지).
@@ -145,3 +146,46 @@ def render_months(export: Export) -> dict[str, str]:
         chunk.append(day.separator)
         chunk += [m.render() for m in day.messages]
     return {month: "\n".join(chunk) + "\n" for month, chunk in months.items()}
+
+
+_CLOCK = re.compile(r"^(오전|오후) (\d{1,2}):(\d{2})$")
+
+
+def clock_to_hm(clock: str) -> tuple[int, int]:
+    """'오전 9:05' → (9, 5), '오후 12:30' → (12, 30), '오전 12:05' → (0, 5)."""
+    m = _CLOCK.match(clock)
+    if not m:
+        raise ValueError(clock)
+    return int(m[2]) % 12 + (12 if m[1] == "오후" else 0), int(m[3])
+
+
+def newest_message_time(text: str, require_separator: bool = False) -> datetime | None:
+    """내보내기 텍스트(끝부분만이어도 됨)에서 가장 최근 메시지의 시각. 메시지가 없으면 None.
+    require_separator: 날짜 구분선이 하나도 없으면(끝부분이 너무 짧음) None을 돌려준다."""
+    text = text.replace("\r\n", "\n")  # Windows가 만든 파일은 줄 끝이 \r\n이다
+    sep_re = re.compile(SEPARATOR.pattern, re.MULTILINE)
+    head_re = re.compile(HEADER.pattern, re.MULTILINE)
+    seps = list(sep_re.finditer(text))
+    if require_separator and not seps:
+        return None
+    for i in range(len(seps) - 1, -1, -1):
+        end = seps[i + 1].start() if i + 1 < len(seps) else len(text)
+        heads = list(head_re.finditer(text, seps[i].end(), end))
+        if heads:
+            hour, minute = clock_to_hm(heads[-1].group(2))
+            return datetime(int(seps[i][1]), int(seps[i][2]), int(seps[i][3]), hour, minute)
+    return None
+
+
+def newest_message_time_of_file(path) -> datetime | None:
+    """큰 내보내기 파일은 끝부분만 읽는다. 끝부분에서 못 찾으면 읽는 크기를 두 배로 늘린다."""
+    size = path.stat().st_size
+    window = 1 << 16
+    while True:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - window))
+            text = fh.read().decode("utf-8", errors="replace")
+        found = newest_message_time(text, require_separator=window < size)
+        if found is not None or window >= size:
+            return found
+        window *= 2
