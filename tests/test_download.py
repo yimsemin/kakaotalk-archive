@@ -95,3 +95,54 @@ def test_dry_run_counts_without_writing(tmp_path):
     room = CloudRoom("rid", "방", "MultiChat", frozenset())
     s = download_room(lambda url: pytest.fail("받으면 안 됨"), tmp_path, room, "FILE", [item(1, b"12345")], dry_run=True)
     assert (s.downloaded, s.bytes) == (1, 5) and not (tmp_path / "rid_방" / "files").exists()
+
+
+def test_pacer_jitters_slows_on_limit_and_recovers():
+    from kakaotalk_archive.download import Pacer
+
+    waits = []
+    pacer = Pacer(1.0, max_delay=4.0, sleep=waits.append, rand=lambda: 0.0)
+    pacer.wait()
+    assert waits == [0.5]  # 기본 대기의 0.5배(흔들림 최소)
+    pacer.slow_down()
+    pacer.slow_down()
+    pacer.slow_down()
+    assert pacer.delay == 4.0  # 상한
+    for _ in range(50):
+        pacer.ok()
+    assert pacer.delay == 2.0  # 잘 받으면 절반씩 되돌린다
+
+
+def test_retry_after_is_honored_and_slows_pacer():
+    from kakaotalk_archive.download import Pacer
+
+    pacer, waits = Pacer(0.5, sleep=lambda s: None), []
+    limited = Resp(429)
+    limited.headers = {"retry-after": "30"}
+    assert fetch_with_retry(seq(limited, Resp(200, b"ok")), "u", waits.append, pacer) == b"ok"
+    assert waits == [30.0] and pacer.delay == 1.0
+
+
+def test_persistent_429_stops_the_run(monkeypatch):
+    from kakaotalk_archive.download import RateLimited
+
+    with pytest.raises(RateLimited):
+        fetch_with_retry(lambda url: Resp(429), "u", lambda s: None)
+
+
+def test_budget_stops_between_items_and_keeps_index(tmp_path):
+    from kakaotalk_archive.download import Budget, BudgetReached
+
+    room = CloudRoom("rid", "방", "MultiChat", frozenset())
+    items = [item(1), item(2), item(3)]
+    with pytest.raises(BudgetReached):
+        download_room(lambda url: Resp(200, b"abc"), tmp_path, room, "FILE", items, log=lambda *_: None, budget=Budget(max_items=2))
+    saved = json.loads((tmp_path / "rid_방" / "attachments.json").read_text(encoding="utf-8"))["files"]
+    assert sorted(saved) == ["1", "2"]  # 상한까지 받은 것은 기록된다
+
+    from kakaotalk_archive.download import Stats
+
+    partial = Stats()
+    with pytest.raises(BudgetReached):
+        download_room(lambda url: Resp(200, b"abc"), tmp_path / "x", room, "FILE", items, log=lambda *_: None, budget=Budget(max_items=1), stats=partial)
+    assert partial.downloaded == 1  # 중간에 멈춰도 받은 수가 합계에 남는다

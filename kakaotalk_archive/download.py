@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,9 +20,10 @@ from .store import room_dir
 VERTICALS = {"FILE": "files", "MEDIA": "media"}
 RETRY_WAITS = (2, 5, 15)  # 429·5xx·네트워크 오류 때 재시도 간격(초)
 
-JS_ITEMS = """async ([api, vertical, chatId, joined, size]) => {
+JS_ITEMS = """async ([api, vertical, chatId, joined, size, pauseMs]) => {
   const out = []; let offset = null;
   for (let page = 0; page < 5000; page++) {
+    if (page > 0) await new Promise(r => setTimeout(r, pauseMs));
     const q = new URLSearchParams({verticalType: vertical, fetchCount: String(size), joined: String(joined), direction: 'ASC', chatId});
     if (offset !== null) q.set('offset', offset);
     const r = await fetch(api + '/v2/mediaFile/list?' + q, {credentials: 'include', headers: {Accept: 'application/json+javascript'}});
@@ -42,19 +44,76 @@ class AuthError(RuntimeError):
     """401/403: 로그인이 풀렸다. 재시도하지 않고 멈춘다."""
 
 
+class RateLimited(RuntimeError):
+    """429가 재시도 후에도 이어졌다. 서버 부담을 피하려고 이번 실행을 멈춘다(이어받기 가능)."""
+
+
+class BudgetReached(RuntimeError):
+    """--max-items/--max-gb에 도달해 정상적으로 멈춘다."""
+
+
+class Pacer:
+    """요청 사이에 무작위로 흔들린 대기를 둔다. 429·5xx를 만나면 대기를 두 배로 늘리고(상한 있음), 잘 받으면 서서히 되돌린다."""
+
+    def __init__(self, delay: float = 0.5, max_delay: float = 8.0, sleep=time.sleep, rand=random.random):
+        self.base = self.delay = delay
+        self.max_delay, self._sleep, self._rand = max_delay, sleep, rand
+        self._ok = 0
+
+    def wait(self) -> None:
+        if self.delay > 0:
+            self._sleep(self.delay * (0.5 + self._rand()))  # 0.5~1.5배
+
+    def slow_down(self) -> None:
+        self.delay = min(self.max_delay, max(self.delay, 0.5) * 2)
+        self._ok = 0
+
+    def ok(self) -> None:
+        self._ok += 1
+        if self._ok >= 50 and self.delay > self.base:
+            self.delay, self._ok = max(self.base, self.delay / 2), 0
+
+
+class Budget:
+    """한 번의 실행에서 받을 상한. 0이면 제한 없음."""
+
+    def __init__(self, max_items: int = 0, max_bytes: int = 0):
+        self.max_items, self.max_bytes, self.items, self.bytes = max_items, max_bytes, 0, 0
+
+    def check(self) -> None:
+        if (self.max_items and self.items >= self.max_items) or (self.max_bytes and self.bytes >= self.max_bytes):
+            raise BudgetReached
+
+    def add(self, size: int) -> None:
+        self.items += 1
+        self.bytes += size
+
+
 @dataclass
 class Stats:
     downloaded: int = 0
     skipped: int = 0
     bytes: int = 0
+    stopped: str = ""  # 상한·요청 제한으로 일찍 멈춘 이유
+    rate_limited: bool = False
     size_differs: int = 0  # 서버가 메타데이터 크기와 다른 파일을 줘서 표시하고 저장한 수
     failed: list[str] = field(default_factory=list)  # "<방 ID> <종류> <항목 ID>: 사유"
 
 
-def fetch_with_retry(get, url: str, sleep=time.sleep) -> bytes:
-    """get(url)은 status·body()를 가진 응답을 돌려준다. 401/403은 AuthError, 429·5xx·예외는 재시도한다."""
-    last = ""
+def _retry_after(resp) -> float | None:
+    value = (getattr(resp, "headers", None) or {}).get("retry-after")
+    try:
+        return max(0.0, min(300.0, float(value))) if value else None
+    except ValueError:
+        return None
+
+
+def fetch_with_retry(get, url: str, sleep=time.sleep, pacer: Pacer | None = None) -> bytes:
+    """get(url)은 status·body()를 가진 응답을 돌려준다.
+    401/403은 AuthError, 429·5xx·예외는 재시도한다(Retry-After가 있으면 그만큼 기다린다). 429가 끝내 이어지면 RateLimited."""
+    last, limited = "", False
     for wait in (*RETRY_WAITS, None):
+        wait_for = wait
         try:
             resp = get(url)
             if resp.status in (401, 403):
@@ -63,19 +122,28 @@ def fetch_with_retry(get, url: str, sleep=time.sleep) -> bytes:
                 body = resp.body()
                 declared = (getattr(resp, "headers", None) or {}).get("content-length")
                 if declared and int(declared) != len(body):  # 전송 중 끊김: 다시 받는다
-                    last = f"잘림({len(body)}/{declared})"
+                    last, limited = f"잘림({len(body)}/{declared})", False
                 else:
+                    if pacer:
+                        pacer.ok()
                     return body
             else:
-                last = f"HTTP {resp.status}"
-            if resp.status != 200 and resp.status != 429 and resp.status < 500:
-                break  # 재시도해도 소용없는 응답(404 등)
+                last, limited = f"HTTP {resp.status}", resp.status == 429
+                if resp.status != 429 and resp.status < 500:
+                    break  # 재시도해도 소용없는 응답(404 등)
+                if pacer:
+                    pacer.slow_down()
+                hinted = _retry_after(resp)
+                if hinted is not None and wait is not None:
+                    wait_for = max(wait, hinted)
         except AuthError:
             raise
         except Exception as exc:
-            last = type(exc).__name__
-        if wait is not None:
-            sleep(wait)
+            last, limited = type(exc).__name__, False
+        if wait_for is not None:
+            sleep(wait_for)
+    if limited:
+        raise RateLimited("서버가 요청 제한(429)을 계속 돌려줘 멈춥니다. 시간을 두고 다시 실행하면 이어받습니다")
     raise RuntimeError(last or "다운로드 실패")
 
 
@@ -102,8 +170,9 @@ def pending(items: list[dict], index_part: dict, folder: Path) -> list[dict]:
     return todo
 
 
-def download_room(get, root: Path, room: CloudRoom, kind: str, items: list[dict], log=print, dry_run: bool = False) -> Stats:
-    stats = Stats()
+def download_room(get, root: Path, room: CloudRoom, kind: str, items: list[dict], log=print, dry_run: bool = False,
+                  pacer: Pacer | None = None, budget: Budget | None = None, stats: Stats | None = None) -> Stats:
+    stats = stats if stats is not None else Stats()  # 호출자가 넘기면 중간에 멈춰도 받은 만큼 남는다
     directory = room_dir(root, room)
     folder = directory / VERTICALS[kind]
     index = load_index(directory)
@@ -118,7 +187,11 @@ def download_room(get, root: Path, room: CloudRoom, kind: str, items: list[dict]
     for n, it in enumerate(todo, 1):
         name = attachment_name(it["createdAt"], it["id"], it["originalFileName"], it["extension"])
         try:
-            body = fetch_with_retry(get, it["url"])
+            if budget:
+                budget.check()
+            if pacer:
+                pacer.wait()
+            body = fetch_with_retry(get, it["url"], pacer=pacer)
             tmp = folder / (name + ".part")
             tmp.write_bytes(body)
             tmp.replace(folder / name)
@@ -129,7 +202,9 @@ def download_room(get, root: Path, room: CloudRoom, kind: str, items: list[dict]
             part[it["id"]] = record
             stats.downloaded += 1
             stats.bytes += len(body)
-        except AuthError:
+            if budget:
+                budget.add(len(body))
+        except (AuthError, RateLimited, BudgetReached):
             save_index(directory, index)
             raise
         except Exception as exc:
@@ -142,10 +217,12 @@ def download_room(get, root: Path, room: CloudRoom, kind: str, items: list[dict]
 
 
 def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy, limit_rooms: int | None,
-                 dry_run: bool, headed: bool, log=print) -> Stats:
+                 dry_run: bool, headed: bool, log=print, delay: float = 0.5, max_items: int = 0, max_gb: float = 0) -> Stats:
     from playwright.sync_api import sync_playwright
 
     total = Stats()
+    pacer = Pacer(delay)
+    budget = Budget(max_items, int(max_gb * 1e9))
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(str(profile), channel="chrome", headless=not headed)
         try:
@@ -182,17 +259,27 @@ def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, polic
                 return ctx.request.get(url, timeout=180_000)
 
             for n, (kind, r) in enumerate(targets, 1):
-                res = page.evaluate(JS_ITEMS, [API, kind, r["chatId"], r.get("joined") is not False, PAGE_SIZE])
+                pacer.wait()
+                res = page.evaluate(JS_ITEMS, [API, kind, r["chatId"], r.get("joined") is not False, PAGE_SIZE, int(delay * 1000)])
                 if res["status"] != 200:
                     total.failed.append(f"{r['hashedChatId']} {kind}: 목록 조회 HTTP {res['status']}")
                     continue
                 room = CloudRoom(r["hashedChatId"], r["title"], r["chatType"], frozenset())
-                s = download_room(get, root, room, kind, res["items"], log, dry_run)
+                s = Stats()
+                stop = False
+                try:
+                    download_room(get, root, room, kind, res["items"], log, dry_run, pacer, budget, stats=s)
+                except BudgetReached:
+                    total.stopped, stop = "이번 실행의 상한(--max-items/--max-gb)에 도달해 멈춤. 다시 실행하면 이어서 받습니다", True
+                except RateLimited as exc:
+                    total.stopped, total.rate_limited, stop = str(exc), True, True
                 total.downloaded += s.downloaded
                 total.skipped += s.skipped
                 total.bytes += s.bytes
                 total.size_differs += s.size_differs
                 total.failed += s.failed
+                if stop:
+                    break
                 if n % 10 == 0 or s.downloaded:
                     log(f"  [{n}/{len(targets)}] {kind} 새로 {s.downloaded}, 건너뜀 {s.skipped}, 실패 {len(s.failed)}")
         finally:

@@ -19,9 +19,10 @@ JS_GET = """async (url) => {
   const r = await fetch(url, {credentials: 'include', headers: {Accept: 'application/json+javascript'}});
   return {status: r.status, body: r.ok ? await r.json() : null};
 }"""
-JS_FILES = """async ([api, chatId, joined, size]) => {
+JS_FILES = """async ([api, chatId, joined, size, pauseMs]) => {
   const out = []; let offset = null;
   for (let page = 0; page < 1000; page++) {
+    if (page > 0) await new Promise(r => setTimeout(r, pauseMs));
     const q = new URLSearchParams({verticalType: 'FILE', fetchCount: String(size), joined: String(joined), direction: 'ASC', chatId});
     if (offset !== null) q.set('offset', offset);
     const r = await fetch(api + '/v2/mediaFile/list?' + q, {credentials: 'include', headers: {Accept: 'application/json+javascript'}});
@@ -100,10 +101,11 @@ def collect_snapshot(profile: Path, out: Path, limit: int | None = None, log=pri
             names: dict[str, list[str]] = {}
             for n, rid in enumerate(file_rooms, 1):
                 room = chat_ids[rid]
-                res = page.evaluate(JS_FILES, [API, room["chatId"], room.get("joined") is not False, PAGE_SIZE])
+                res = page.evaluate(JS_FILES, [API, room["chatId"], room.get("joined") is not False, PAGE_SIZE, 300])
                 if res["status"] != 200:
                     raise RuntimeError(f"파일 목록 조회 실패(HTTP {res['status']}), {n}번째 방에서 중단")
                 names[rid] = sorted(set(res["items"]))
+                time.sleep(0.5)  # 방 사이 대기(서버 부담을 줄인다)
                 if n % 20 == 0:
                     log(f"  파일 방 {n}/{len(file_rooms)}")
         finally:

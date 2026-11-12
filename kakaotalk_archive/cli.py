@@ -36,6 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
     dl.add_argument("--dry-run", action="store_true", help="받지 않고 개수·용량만 센다")
     dl.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
+    dl.add_argument("--delay", type=float, default=0.5, help="요청 사이 기본 대기(초, 기본 0.5. 실제는 0.5~1.5배로 흔들림, 429를 만나면 늘어남)")
+    dl.add_argument("--max-items", type=int, default=0, help="이번 실행에서 받을 최대 항목 수(0=제한 없음)")
+    dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
     proc =sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, required=True)
     args = ap.parse_args(argv)
@@ -58,14 +61,17 @@ def main(argv: list[str] | None = None) -> int:
         from .download import AuthError, run_download
 
         try:
-            stats = run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed)
+            stats = run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
+                                  delay=args.delay, max_items=args.max_items, max_gb=args.max_gb)
         except AuthError as exc:
             print(f"중단: {exc}", file=sys.stderr)
             return 2
         print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
+        if stats.stopped:
+            print("멈춤:", stats.stopped)
         for line in stats.failed[:30]:
             print("  실패:", line)
-        return 1 if stats.failed else 0
+        return 1 if stats.failed or stats.rate_limited else 0
 
     walk = None
     if args.cmd == "run":
