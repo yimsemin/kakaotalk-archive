@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--workers", type=int, default=5, choices=range(1, 6), help="동시에 받는 항목 수(기본 5, 최대 5)")
     dl.add_argument("--max-items", type=int, default=0, help="이번 실행에서 받을 최대 항목 수(0=제한 없음)")
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
+    ver = sub.add_parser("verify", help="백업을 검증해 일치/의심/판정 불가를 보고한다(읽기 전용)")
+    ver.add_argument("--hash", action="store_true", help="받은 파일의 SHA-256을 다시 계산한다(오래 걸림)")
     proc =sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, required=True)
     args = ap.parse_args(argv)
@@ -72,6 +74,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"저장: {args.out} (방 {len(snapshot['rooms'])}개, 전체 수집 {'예' if snapshot['complete'] else '아니오(시험용)'})")
         return 0
+
+    if args.cmd == "verify":
+        from .verify import markdown, verify_archive
+
+        report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
+        (args.archive / "verify.md").write_text(report, encoding="utf-8", newline="\n")
+        print(report)
+        return 1 if any(r.status == "의심" for r in results) else 0
 
     policy = load_policy(args.config)
     if args.cmd == "download":

@@ -20,13 +20,17 @@ def folder_name(room_id: str, title: str) -> str:
     return f"{room_id}_{safe_title(title)}"
 
 
+def split_original(original: str) -> tuple[str, str]:
+    """원래 파일명을 저장용 (이름, 확장자)로 정리한다."""
+    stem, ext = os.path.splitext(original)
+    return re.sub(r"\s+", " ", _FORBIDDEN.sub("_", stem)).strip(" .")[:80], _FORBIDDEN.sub("_", ext)[:12]
+
+
 def attachment_name(created_ms: int | str, item_id: str, original: str | None, extension: str | None) -> str:
     """첨부 파일 이름: <생성 시각>_<항목 ID>[_<원래 이름>].<확장자>. 항목 ID로 고유하고 같은 파일을 다시 받아도 이름이 같다."""
     stamp = datetime.fromtimestamp(int(created_ms) / 1000).strftime("%Y%m%d-%H%M%S") if created_ms else "00000000-000000"
     if original:
-        stem, ext = os.path.splitext(original)
-        stem = re.sub(r"\s+", " ", _FORBIDDEN.sub("_", stem)).strip(" .")[:80]
-        ext = _FORBIDDEN.sub("_", ext)[:12]
+        stem, ext = split_original(original)
     else:
         stem, ext = "", (f".{extension}" if extension else "")
     return f"{stamp}_{item_id}" + (f"_{stem}" if stem else "") + ext
