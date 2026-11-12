@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .matcher import BACKUP_TYPES, CloudRoom, Match, load_snapshot, match_room
 from .parser import Export, parse_export
-from .store import save_room
+from .store import load_existing, save_room
 
 
 @dataclass
@@ -45,17 +45,21 @@ class Report:
     new_rooms: list[str] = field(default_factory=list)
     removed_rooms: list[str] = field(default_factory=list)
     renamed_rooms: list[tuple[str, str]] = field(default_factory=list)
+    merged_local: int = 0  # 클라우드 방으로 합쳐 정리한 PC ID 폴더 수
+    uncertain: list[str] = field(default_factory=list)  # 이름이 같은 PC 방이 여럿이라 이름만으로 맞춘 매칭이 불확실한 방
 
     def markdown(self) -> str:
         out = [f"# 백업 보고서 ({datetime.now():%Y-%m-%d %H:%M})", ""]
         out.append(f"- 저장 {len(self.saved)}개 방, 새 메시지 {sum(s[2] for s in self.saved)}건")
         out.append(f"- 클라우드에 없어 PC ID로 저장 {len(self.local)}개 방")
         out.append(f"- 저장하지 못함 {len(self.skipped)}개 방")
+        out.append(f"- 매칭이 불확실한 방 {len(self.uncertain)}개, 합쳐 정리한 PC ID 폴더 {self.merged_local}개")
         out.append(f"- 설정으로 제외 {len(self.excluded)}개")
         out.append(f"- 클라우드 방 목록 변화: 새 {len(self.new_rooms)}, 사라짐 {len(self.removed_rooms)}, 이름 변경 {len(self.renamed_rooms)}")
         for heading, rows in (
             ("클라우드에 없어 PC ID로 저장한 방", [f"{t} — {r}" for t, r in self.local]),
             ("저장하지 못한 방", [f"{t} — {r}" for t, r in self.skipped]),
+            ("매칭이 불확실한 방(이름이 같은 PC 방이 여럿, 파일명 근거 없음)", self.uncertain),
             ("새 클라우드 방", self.new_rooms),
             ("사라진 클라우드 방", self.removed_rooms),
             ("이름이 바뀐 방", [f"{a} → {b}" for a, b in self.renamed_rooms]),
@@ -65,15 +69,33 @@ class Report:
         return "\n".join(out) + "\n"
 
 
-def _track_rooms(root: Path, cloud: list[CloudRoom], report: Report) -> None:
-    state_path = root / "state.json"
-    known = json.loads(state_path.read_text(encoding="utf-8"))["rooms"] if state_path.exists() else {}
+def _load_state(root: Path) -> dict:
+    path = root / "state.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _backfill_pc(root: Path, state: dict) -> None:
+    """상태 파일에 PC 방 기록이 없으면 이미 저장된 폴더에서 만든다(PC ID 폴더를 먼저, 클라우드 폴더가 이기게)."""
+    entries = []
+    for manifest in root.glob("*/manifest.json"):
+        m = json.loads(manifest.read_text(encoding="utf-8"))
+        is_local = m["id"].startswith("pc-")
+        lid = m["id"] if is_local else load_existing(manifest.parent).local_id
+        if lid:
+            entries.append((is_local, lid, m))
+    pc = state.setdefault("pc", {})
+    for is_local, lid, m in sorted(entries, key=lambda e: not e[0]):
+        pc[lid] = {"title": m["title"], "cloud": None if is_local else m["id"], "evidence": m.get("matchEvidence") or ""}
+
+
+def _track_rooms(state: dict, cloud: list[CloudRoom], report: Report) -> None:
+    known = state.get("rooms", {})
     now = {r.id: r.title for r in cloud if r.chat_type in BACKUP_TYPES}
     if known:  # 첫 실행은 전부 새 방이므로 비교하지 않는다
         report.new_rooms = [t for i, t in now.items() if i not in known]
         report.removed_rooms = [t for i, t in known.items() if i not in now]
         report.renamed_rooms = [(known[i], t) for i, t in now.items() if i in known and known[i] != t]
-    state_path.write_text(json.dumps({"rooms": now}, ensure_ascii=False, indent=2), encoding="utf-8")
+    state["rooms"] = now
 
 
 def _same_room_key(ex: Export, path: Path) -> tuple:
@@ -86,7 +108,11 @@ def _same_room_key(ex: Export, path: Path) -> tuple:
 
 def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
     cloud = load_snapshot(snapshot)
+    cloud_by_id = {r.id: r for r in cloud}
     report = Report()
+    state = _load_state(root)
+    if "pc" not in state:
+        _backfill_pc(root, state)
     inbox = sorted((root / "_inbox").glob("*.txt"))
     exports: list[tuple[Path, Export]] = []
     best: dict[tuple, int] = {}
@@ -104,17 +130,25 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
         best[same_room] = len(exports)
         exports.append((p, ex))
 
-    title_count: dict[str, int] = {}
+    # 순회를 나눠서 해도 같은 이름의 PC 방 수를 알 수 있게 이전 실행에서 본 방까지 센다
+    pc_titles: dict[str, set[str]] = {}
+    for lid, entry in state["pc"].items():
+        pc_titles.setdefault(entry["title"], set()).add(lid)
     for _, ex in exports:
-        title_count[ex.title or ""] = title_count.get(ex.title or "", 0) + 1
+        if ex.local_id:
+            pc_titles.setdefault(ex.title or "", set()).add(ex.local_id)
 
     matches: dict[Path, Match] = {}
     for path, ex in exports:
         title = ex.title or ""
+        known = state["pc"].get(ex.local_id) if ex.local_id else None
+        if known and known["cloud"] in cloud_by_id:  # 이전 실행에서 정한 방은 이름이 같은 방이 새로 보여도 그대로 쓴다
+            matches[path] = Match(cloud_by_id[known["cloud"]], known["evidence"], "")
+            continue
         if not title:
             matches[path] = Match(None, None, "내보내기 첫 줄에서 방 이름을 읽지 못함")
             continue
-        m = match_room(title, ex.attachment_names, cloud, title_count[title])
+        m = match_room(title, ex.attachment_names, cloud, len(pc_titles.get(title, ())) or 1)
         if m.room and m.room.chat_type not in BACKUP_TYPES:
             m = Match(None, None, f"백업 대상이 아닌 방 종류({m.room.chat_type})")
         matches[path] = m
@@ -149,11 +183,24 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
             path.unlink()
             continue
         added = save_room(root, room, ex, evidence, reason, local_id)
+        if local_id:
+            state["pc"][local_id] = {"title": title, "cloud": room.id if m.room is not None else None, "evidence": evidence}
         (report.local if m.room is None else report.saved).append(
             (title, reason) if m.room is None else (room.id, room.title, added, evidence)
         )
         path.unlink()
 
-    _track_rooms(root, cloud, report)
+    for directory in sorted(root.glob("pc-*_*")):  # 나중에 클라우드 방으로 정해진 PC ID 폴더는 합쳐 없앤다
+        entry = state["pc"].get(directory.name.split("_", 1)[0])
+        room = cloud_by_id.get(entry["cloud"]) if entry and entry["cloud"] else None
+        if directory.is_dir() and room is not None and policy.includes(room.id):
+            save_room(root, room, load_existing(directory), entry["evidence"], "", directory.name.split("_", 1)[0])
+            report.merged_local += 1
+    for entry in state["pc"].values():
+        if entry["cloud"] and entry["evidence"] == "unique-title" and len(pc_titles.get(entry["title"], ())) > 1:
+            report.uncertain.append(entry["title"])
+
+    _track_rooms(state, cloud, report)
+    (root / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     (root / "report.md").write_text(report.markdown(), encoding="utf-8")
     return report

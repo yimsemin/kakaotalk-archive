@@ -178,3 +178,58 @@ def test_empty_export_is_skipped_not_saved(tmp_path):
     snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
     report = process_inbox(root, snap, Policy())
     assert [t for t, _ in report.skipped] == ["빈방"] and not report.local
+
+
+def _snapshot(tmp_path, *rooms):
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": [
+        {"hashedChatId": i, "title": t, "chatType": "DirectChat", "files": []} for i, t in rooms
+    ]}, ensure_ascii=False), encoding="utf-8")
+    return snap
+
+
+OTHER = f"""--------------- 2025년 5월 6일 화요일 ---------------
+[영희] [오전 7:00] 다른 방의 첫 메시지
+[나] [오전 7:01] 답장
+"""
+
+
+def test_same_title_room_seen_in_a_later_run_does_not_duplicate_earlier_match(tmp_path):
+    root = tmp_path / "archive"
+    inbox = root / "_inbox"
+    inbox.mkdir(parents=True)
+    snap = _snapshot(tmp_path, ("c1", "철수"))
+
+    (inbox / "1.txt").write_text(HEAD + BODY, encoding="utf-8")  # 1차 순회: 이 이름의 방은 하나만 보인다
+    assert process_inbox(root, snap, Policy()).saved[0][3] == "unique-title"
+
+    (inbox / "1.txt").write_text(HEAD + BODY, encoding="utf-8")  # 2차 순회: 같은 이름의 다른 방이 나타난다
+    (inbox / "2.txt").write_text(HEAD + OTHER, encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+
+    assert [s[:3] for s in report.saved] == [("c1", "철수", 0)]  # 처음 정한 방을 그대로 쓰고 중복 폴더를 만들지 않는다
+    assert [d.name for d in root.glob("pc-*")] != [] and len(list(root.glob("pc-*"))) == 1  # 새 방만 PC ID로 저장
+    assert report.uncertain == ["철수"]
+    assert json.loads((root / "c1_철수" / "manifest.json").read_text(encoding="utf-8"))["messageCount"] == 4
+
+
+def test_legacy_duplicate_local_folder_is_merged_into_cloud_folder(tmp_path):
+    import shutil
+
+    root = tmp_path / "archive"
+    (root / "_inbox").mkdir(parents=True)
+    snap = _snapshot(tmp_path, ("c1", "철수"))
+    (root / "_inbox" / "1.txt").write_text(HEAD + BODY, encoding="utf-8")
+    process_inbox(root, snap, Policy())
+
+    local_id = parse_export(HEAD + BODY).local_id
+    dup = root / f"{local_id}_철수"
+    shutil.copytree(root / "c1_철수", dup)  # 이전 버전이 남긴 같은 방의 PC ID 복사본
+    manifest = json.loads((dup / "manifest.json").read_text(encoding="utf-8"))
+    manifest.update(id=local_id, matchEvidence="none")
+    (dup / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    (root / "state.json").unlink()  # 상태 파일이 없는 이전 형식
+
+    report = process_inbox(root, snap, Policy())
+    assert report.merged_local == 1 and not dup.exists()
+    assert json.loads((root / "c1_철수" / "manifest.json").read_text(encoding="utf-8"))["messageCount"] == 4
