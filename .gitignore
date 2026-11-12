@@ -1,0 +1,27 @@
+# 의존성과 환경은 프로젝트 폴더 안에만 둔다 (폴더를 지우면 함께 사라진다)
+node_modules/
+.venv/
+__pycache__/
+dist/
+coverage/
+.cache/
+
+# 비밀·로컬 설정
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
+.claude/worktrees/
+
+# 기타
+.DS_Store
+*.log
+
+# kakaotalk-archive
+/archive/
+/.browser-profile/
+/logs/
+/config.local.*
+*.cookies.txt
