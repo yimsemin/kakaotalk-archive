@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from pathlib import Path
 
@@ -36,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
     dl.add_argument("--dry-run", action="store_true", help="받지 않고 개수·용량만 센다")
     dl.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
-    dl.add_argument("--delay", type=float, default=0.5, help="요청 사이 기본 대기(초, 기본 0.5. 실제는 0.5~1.5배로 흔들림, 429를 만나면 늘어남)")
+    dl.add_argument("--delay", type=float, default=0.5, help="작업자마다 요청 전 기본 대기(초, 기본 0.5. 실제는 0.5~1.5배로 흔들림, 429를 만나면 늘어남)")
+    dl.add_argument("--workers", type=int, default=5, choices=range(1, 6), help="동시에 받는 항목 수(기본 5, 최대 5)")
     dl.add_argument("--max-items", type=int, default=0, help="이번 실행에서 받을 최대 항목 수(0=제한 없음)")
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
     proc =sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
@@ -61,8 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         from .download import AuthError, run_download
 
         try:
-            stats = run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
-                                  delay=args.delay, max_items=args.max_items, max_gb=args.max_gb)
+            stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
+                                  delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers))
         except AuthError as exc:
             print(f"중단: {exc}", file=sys.stderr)
             return 2
