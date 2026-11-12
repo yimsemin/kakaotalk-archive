@@ -211,3 +211,22 @@ def test_rate_limit_stops_all_workers(tmp_path, monkeypatch):
     with pytest.raises(RateLimited):
         asyncio.run(download_room(wrap(get), tmp_path, ROOM, "FILE", items, log=quiet, workers=5))
     assert len(started) < 29 * 4  # 한 작업자의 429 이후 나머지도 새 항목을 시작하지 않는다
+
+
+def test_sync_decision_skips_unchanged_checks_changed_and_fully_checks_unknown():
+    from kakaotalk_archive.download import sync_decision
+
+    sig = {"count": 5, "size": 100}
+    assert sync_decision(sig, sig, False) == "skip"
+    assert sync_decision(sig, {"count": 6, "size": 150}, False) == "quick"
+    assert sync_decision(sig, {"count": 5, "size": 101}, False) == "quick"  # 같은 개수라도 용량이 달라지면 확인한다
+    assert sync_decision(None, sig, False) == "full"  # 첫 실행·중단 뒤에는 전체로 점검한다
+    assert sync_decision(sig, sig, True) == "full"  # 전체 점검 요청
+
+
+def test_sync_state_roundtrip(tmp_path):
+    from kakaotalk_archive.download import load_sync, save_sync
+
+    assert load_sync(tmp_path) == {}
+    save_sync(tmp_path, {"FILE": {"rid": {"count": 1, "size": 2}}})
+    assert load_sync(tmp_path)["FILE"]["rid"] == {"count": 1, "size": 2}

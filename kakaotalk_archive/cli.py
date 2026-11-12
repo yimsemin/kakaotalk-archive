@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     dl.add_argument("--room", action="append", help="이 방 ID만 받는다(여러 번 지정 가능)")
     dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
+    dl.add_argument("--full", action="store_true", help="전체 점검: 방이 바뀌지 않았어도 모든 항목을 조회해 빠진 것·크기가 다른 것을 받는다")
     dl.add_argument("--dry-run", action="store_true", help="받지 않고 개수·용량만 센다")
     dl.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
     dl.add_argument("--delay", type=float, default=0.5, help="작업자마다 요청 전 기본 대기(초, 기본 0.5. 실제는 0.5~1.5배로 흔들림, 429를 만나면 늘어남)")
@@ -65,11 +66,12 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
-                                  delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers))
+                                  delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers, full=args.full))
         except AuthError as exc:
             print(f"중단: {exc}", file=sys.stderr)
             return 2
         print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
+        print(f"방×종류: 변경 없음 {stats.rooms_unchanged}, 새 항목만 확인 {stats.rooms_quick}, 전체 점검 {stats.rooms_full}")
         if stats.stopped:
             print("멈춤:", stats.stopped)
         for line in stats.failed[:30]:

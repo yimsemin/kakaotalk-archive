@@ -27,11 +27,12 @@ RETRY_WAITS = (2, 5, 15)  # 429·5xx·네트워크 오류 때 재시도 간격(�
 MAX_WORKERS = 5
 CHUNK = 1 << 20  # 1MiB 단위로 디스크에 쓴다
 
-JS_ITEMS = """async ([api, vertical, chatId, joined, size, pauseMs]) => {
+JS_ITEMS = """async ([api, vertical, chatId, joined, size, pauseMs, direction, known]) => {
+  const have = known ? new Set(known) : null;  // 최신순 조회에서 이미 받은 항목만 있는 페이지가 나오면 멈춘다
   const out = []; let offset = null;
   for (let page = 0; page < 5000; page++) {
     if (page > 0) await new Promise(r => setTimeout(r, pauseMs));
-    const q = new URLSearchParams({verticalType: vertical, fetchCount: String(size), joined: String(joined), direction: 'ASC', chatId});
+    const q = new URLSearchParams({verticalType: vertical, fetchCount: String(size), joined: String(joined), direction, chatId});
     if (offset !== null) q.set('offset', offset);
     const r = await fetch(api + '/v2/mediaFile/list?' + q, {credentials: 'include', headers: {Accept: 'application/json+javascript'}});
     if (!r.ok) return {status: r.status, items: out};
@@ -39,6 +40,7 @@ JS_ITEMS = """async ([api, vertical, chatId, joined, size, pauseMs]) => {
     out.push(...j.items.map(i => ({id: String(i.id), createdAt: i.createdAt, originalFileName: i.originalFileName || null,
       extension: i.extension || null, size: i.size, url: i.url, contentType: i.contentType, mimeType: i.mimeType || null})));
     if (!j.hasMore || !j.items.length) return {status: 200, items: out};
+    if (have && !j.items.some(i => !have.has(String(i.id)))) return {status: 200, items: out};
     const next = String(j.items[j.items.length - 1].drawerId);
     if (next === offset) return {status: -1, items: out};
     offset = next;
@@ -114,6 +116,9 @@ class Stats:
     stopped: str = ""  # 상한·요청 제한으로 일찍 멈춘 이유
     rate_limited: bool = False
     size_differs: int = 0  # 서버가 메타데이터 크기와 다른 파일을 줘서 표시하고 저장한 수
+    rooms_unchanged: int = 0  # 방 정보(항목 수·용량)가 그대로라 목록을 다시 읽지 않은 방×종류
+    rooms_quick: int = 0  # 최신순으로 새 항목만 확인한 방×종류
+    rooms_full: int = 0  # 전체 목록을 읽어 점검한 방×종류
     failed: list[str] = field(default_factory=list)  # "<방 ID> <종류> <항목 ID>: 사유"
 
 
@@ -246,6 +251,26 @@ async def download_room(download, root: Path, room: CloudRoom, kind: str, items:
     return stats
 
 
+def sync_decision(previous: dict | None, now: dict, full: bool) -> str:
+    """방×종류를 어떻게 확인할지. skip: 항목 수·용량이 지난번과 같다 / quick: 달라져서 최신순으로 새 항목만 확인 /
+    full: 전체 점검 요청이거나 지난번 기록이 없어(첫 실행·중단) 전체 목록으로 점검."""
+    if full or previous is None:
+        return "full"
+    return "skip" if previous == now else "quick"
+
+
+def load_sync(root: Path) -> dict:
+    path = root / "sync_state.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save_sync(root: Path, state: dict) -> None:
+    path = root / "sync_state.json"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1), encoding="utf-8", newline="\n")
+    tmp.replace(path)
+
+
 def _stream(url: str, dest: Path, cookie: str, user_agent: str) -> Fetched:
     """블로킹 다운로드. 본문을 1MiB씩 dest에 쓰며 SHA-256을 계산한다(메모리를 쓰지 않는다)."""
     req = urllib.request.Request(url, headers={"Cookie": cookie, "User-Agent": user_agent, "Referer": BASE + "/"})
@@ -265,7 +290,7 @@ def _stream(url: str, dest: Path, cookie: str, user_agent: str) -> Fetched:
 
 async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy, limit_rooms: int | None,
                        dry_run: bool, headed: bool, log=print, delay: float = 0.5, max_items: int = 0, max_gb: float = 0,
-                       workers: int = MAX_WORKERS) -> Stats:
+                       workers: int = MAX_WORKERS, full: bool = False) -> Stats:
     from playwright.async_api import async_playwright
 
     for stale in root.glob("*/*/*.part"):  # 이전 실행이 비정상 종료하며 남긴 받다 만 파일
@@ -313,13 +338,24 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
                 cookie = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
                 return await asyncio.to_thread(_stream, url, dest, cookie, user_agent)
 
+            sync = load_sync(root)
             for n, (kind, r) in enumerate(targets, 1):
-                await pacer.wait()
-                res = await page.evaluate(JS_ITEMS, [API, kind, r["chatId"], r.get("joined") is not False, PAGE_SIZE, int(delay * 1000)])
-                if res["status"] != 200:
-                    total.failed.append(f"{r['hashedChatId']} {kind}: 목록 조회 HTTP {res['status']}")
+                rid = r["hashedChatId"]
+                now = {"count": int(r["count"]), "size": int(r["size"])}
+                mode = sync_decision(sync.get(kind, {}).get(rid), now, full)
+                if mode == "skip":
+                    total.rooms_unchanged += 1
                     continue
-                room = CloudRoom(r["hashedChatId"], r["title"], r["chatType"], frozenset())
+                room = CloudRoom(rid, r["title"], r["chatType"], frozenset())
+                known = list(load_index(room_dir(root, room)).get(VERTICALS[kind], {})) if mode == "quick" else None
+                total.rooms_quick += mode == "quick"
+                total.rooms_full += mode == "full"
+                await pacer.wait()
+                res = await page.evaluate(JS_ITEMS, [API, kind, r["chatId"], r.get("joined") is not False, PAGE_SIZE,
+                                                     int(delay * 1000), "DESC" if mode == "quick" else "ASC", known])
+                if res["status"] != 200:
+                    total.failed.append(f"{rid} {kind}: 목록 조회 HTTP {res['status']}")
+                    continue
                 s = Stats()
                 stop = False
                 try:
@@ -336,6 +372,9 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
                 if n % 10 == 0 or s.downloaded:
                     log(f"  [{n}/{len(targets)}] {kind} 새로 {s.downloaded}, 건너뜀 {s.skipped}, 실패 {len(s.failed)} "
                         f"(누계 {total.downloaded}개, {total.bytes / 1e9:.2f} GB)")
+                if not stop and not s.failed and not dry_run:  # 끝까지 잘 받은 방만 '확인함'으로 기록한다
+                    sync.setdefault(kind, {})[rid] = now
+                    save_sync(root, sync)
                 if stop:
                     break
         finally:
