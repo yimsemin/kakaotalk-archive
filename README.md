@@ -10,8 +10,12 @@ uv sync
 uv run python -m kakaotalk_archive snapshot --headed   # 최초 1회: 전용 Chrome 창에서 톡클라우드에 로그인(이후는 --headed 없이 화면 없이 실행)
 uv run python -m kakaotalk_archive download --dry-run  # 받을 항목 수·용량만 센다
 uv run python -m kakaotalk_archive download            # 첨부·사진·동영상을 방 폴더로 받는다(--room <방 ID>로 한 방만)
+uv run python -m kakaotalk_archive download --full     # 전체 점검: 바뀌지 않은 방도 모든 항목을 다시 조회한다
 uv run python -m kakaotalk_archive download --max-gb 5 --delay 1   # 1회 상한(5GB)과 요청 전 대기(1초). `--workers`로 동시 수(기본·최대 5)를 줄인다. 다시 실행하면 이어서 받는다
-uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --max-minutes 30   # 시간 제한(생략하면 목록 끝까지)
+uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json   # 지난번 이후 바뀐 방만(첫 실행은 끝까지)
+uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --full           # 전체 백업: 끝까지
+uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --since 2026-01-01   # 그 날짜까지만
+uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --only-unread     # 안읽은 방만 읽어 백업(읽음 처리됨)
 uv run python -m kakaotalk_archive process --cloud archive/cloud_snapshot.json  # 받아 둔 내보내기(archive/_inbox)만 저장
 uv run pytest
 ```
@@ -20,7 +24,7 @@ uv run pytest
 
 ## 읽음 처리 안내
 
-이 도구는 카카오톡 PC에서 대화방을 열어 대화를 내보냅니다. 방을 열면 그 방의 안읽음 표시가 사라지고 상대에게 읽음으로 보일 수 있습니다. 사람이 아니라 프로그램이 대화를 읽어 안읽음 표시를 없앤다는 뜻입니다. 안읽음 방은 기본으로 건너뛰며, 옵션으로 명시했을 때만 엽니다.
+이 도구는 카카오톡 PC에서 대화방을 열어 대화를 내보냅니다. 방을 열면 그 방의 안읽음 표시가 사라지고 상대에게 읽음으로 보일 수 있습니다. 사람이 아니라 프로그램이 대화를 읽어 안읽음 표시를 없앤다는 뜻입니다. 안읽음 방은 기본으로 건너뛰며, `--only-unread`·`--read-unread`로 명시했을 때만 엽니다. 이때는 도는 동안 폰 등 다른 기기로 메시지를 읽지 말고 가만히 두어야 합니다.
 
 ## 이용약관과 개인정보 안내
 
