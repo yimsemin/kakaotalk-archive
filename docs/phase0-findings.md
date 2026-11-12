@@ -12,8 +12,9 @@
 ## 톡클라우드
 
 - 방 목록 `GET drawer-api.kakao.com/chat/list?verticalType=MEDIA|FILE`(한 번에 전부 오며 `hasMore: false`), 방 하나 `GET /chat`, 항목 목록 `GET /v2/mediaFile/list`.
-- 직접 호출하면 403이다. 앱이 붙이는 헤더가 필요하므로 브라우저 세션 안에서 앱의 요청을 따라야 한다. 방 상세 화면 주소는 `/photo/<hashedChatId>`, `/file/<hashedChatId>`다.
+- 로그인한 브라우저 세션 안에서 `fetch`로 직접 호출할 수 있다. 쿠키(`credentials: include`)와 `Accept: application/json+javascript` 헤더가 필요하고 헤더가 없으면 403이다. 세션 밖에서는 호출하지 않는다. 방 상세 화면 주소는 `/photo/<hashedChatId>`, `/file/<hashedChatId>`다.
 - 방 필드: `chatId`(44자 Base64 계열), `hashedChatId`, `title`, `chatType`, `memberCount`, `count`, `size`, `joined`, `warehouse`.
+- 방 목록과 항목 목록의 응답은 `{items: [...], hasMore}`이다. 항목 목록은 `chatId`(44자)로 조회하고 `fetchCount=100`, `direction=ASC`, `joined=<방의 joined>`를 쓴다. 다음 페이지는 `offset=<마지막 항목의 drawerId>`이며 `hasMore`가 false일 때까지 이어 읽는다(520개 방을 6번에 중복 없이 읽음).
 - 항목 필드: `id`, `chatId`, `hashedChatId`, `contentLogId`, `drawerId`, `authorId`, `contentType`(IMAGE·FILE 등), `mimeType`, `extension`, `size`, `createdAt`(ms), `originalFileName`(파일), `width`·`height`(이미지), `url`. `hasMore`와 `totalCount`로 페이지를 넘긴다.
 - `chatType`은 `MemoChat`(나와의 대화), `DirectChat`(1:1), `MultiChat`(그룹)이다. 사진/동영상 방 445개는 1·175·269, 파일 방 187개는 1·73·113이었다.
 - 방 이름은 고유하지 않다(이름이 같은 방 4쌍, `(알수없음)` 여러 개). 매칭은 이름이 아니라 ID로 한다.
@@ -113,5 +114,4 @@ PC 화면(캡처 이미지 분석. 목록과 헤더는 UI Automation으로 읽�
 - 나와의 대화 방 이름 변경 후 ID 유지, `chatId` 자체의 유지와 생성 방식.
 - `warehouse: true`(사진/동영상 방 10개, 모두 그룹)의 의미.
 - 나와의 대화에서 클라우드에만 있는 파일명 2개의 원인.
-- 안읽음 방 건너뛰기(시험 때 안읽음 방이 없었음).
 - 그룹·오픈채팅 방 창 머리, 내보내기 완료 팝업의 정확한 모양.
