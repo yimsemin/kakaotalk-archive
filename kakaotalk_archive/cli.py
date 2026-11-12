@@ -1,0 +1,64 @@
+"""명령줄: run(순회+저장) / process(받아 둔 내보내기만 저장)."""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .pipeline import load_policy, process_inbox
+
+NOTICE = """\
+실행 전 확인
+- 이 도구는 방을 하나씩 열어 대화를 내보냅니다. 연 방은 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다.
+- 안읽음 방은 열지 않고 건너뜁니다.
+- 카카오톡 PC가 로그인되어 '채팅' 탭의 '전체'가 보이는 상태여야 합니다.
+- 실행 중에는 마우스와 키보드를 건드리지 마세요. 절전이 꺼져 있어야 합니다.
+"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="kakaotalk_archive")
+    ap.add_argument("--archive", type=Path, default=Path("archive"), help="백업 폴더 (기본 archive)")
+    ap.add_argument("--config", type=Path, default=Path("config.local.toml"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="목록을 순회해 내보낸 뒤 저장한다")
+    run.add_argument("--cloud", type=Path, required=True, help="톡클라우드 스냅샷 JSON")
+    run.add_argument("--limit", type=int, help="처리할 최대 행 수(시험용)")
+    run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
+    proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
+    proc.add_argument("--cloud", type=Path, required=True)
+    args = ap.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+
+    policy = load_policy(args.config)
+    walk = None
+    if args.cmd == "run":
+        print(NOTICE)
+        if not args.yes and input("진행하려면 y를 입력: ").strip().lower() != "y":
+            print("취소했습니다.")
+            return 1
+        from .ui import UiError, walk_and_export  # Windows 전용 의존성은 순회할 때만 불러온다
+
+        try:
+            walk = walk_and_export(args.archive / "_inbox", args.limit)
+        except UiError as exc:
+            print(f"중단: {exc}", file=sys.stderr)
+            return 2
+        print(
+            f"순회: {walk.rows}행, 내보냄 {len(walk.exported)}, 안읽음 건너뜀 {walk.skipped_unread}, "
+            f"내보내기 실패 {len(walk.export_failures)}, 끝까지 도달 {'예' if walk.finished else '아니오'}"
+        )
+
+    report = process_inbox(args.archive, args.cloud, policy)
+    print(report.markdown())
+    if walk is not None:
+        if walk.export_failures:
+            print("내보내기 실패:", ", ".join(walk.export_failures))
+        if not walk.exported:
+            return 3  # 거의 아무것도 처리하지 못했다
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

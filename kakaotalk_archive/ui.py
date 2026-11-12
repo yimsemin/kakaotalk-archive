@@ -1,0 +1,206 @@
+"""카카오톡 PC 목록 순회와 대화 내보내기(UI 자동화). 규칙은 docs/phase0-findings.md.
+
+입력은 저장 대화상자의 파일 이름 칸에만 한다. 대화방 입력창에는 입력하지 않는다.
+안읽음 방은 열지 않는다(열면 읽음 처리된다).
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pywinauto import Desktop, keyboard, mouse
+
+WM_CLOSE = 0x0010
+ROOM_CLASS = "EVA_Window_Dblclk"
+LIST_CLASS = "EVA_VH_ListControl_Dblclk"
+
+
+class UiError(RuntimeError):
+    """UI가 예상과 달라 안전하게 이어갈 수 없을 때."""
+
+
+@dataclass
+class WalkResult:
+    rows: int = 0
+    skipped_unread: int = 0
+    export_failures: list[str] = field(default_factory=list)  # 방 제목 또는 행 번호
+    exported: list[Path] = field(default_factory=list)
+    finished: bool = False  # 목록 끝까지 갔는가
+
+
+def _main_window():
+    wins = [w for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS) if w.is_visible() and w.window_text() == "카카오톡"]
+    if not wins:
+        raise UiError("카카오톡 메인 창을 찾지 못함 (로그인·창 표시 상태를 확인)")
+    return wins[0]
+
+
+def _selected_band(img):
+    """목록 오른쪽 가장자리 열에서 선택 행의 회색 띠 (위, 아래) y."""
+    px = img.convert("RGB").load()
+    x = img.size[0] - 20  # 목록 오른쪽 가장자리(스크롤바 안쪽). 창 너비는 사용자가 바꾼다
+    ys = [y for y in range(110, min(img.size[1], 800)) if all(abs(px[x, y][c] - 235) <= 6 for c in range(3))]
+    if not ys:
+        return None
+    end = ys[0]
+    for y in ys[1:]:  # 첫 연속 구간만 선택 띠로 본다(글자 사이 2px 틈은 허용)
+        if y - end > 3:
+            break
+        end = y
+    return ys[0], end
+
+
+def _is_unread(img, band) -> bool:
+    px = img.convert("RGB").load()
+    for y in range(band[0], band[1] + 1):
+        for x in range(img.size[0] - 70, img.size[0] - 2):
+            r, g, b = px[x, y][:3]
+            if r > 230 and 60 < g < 120 and b < 90:
+                return True
+    return False
+
+
+def _dark_fraction(img, box, threshold=120) -> float:
+    px = img.convert("RGB").load()
+    pixels = [px[x, y] for x in range(box[0], box[2]) for y in range(box[1], box[3])]
+    return sum(sum(p) / 3 < threshold for p in pixels) / len(pixels)
+
+
+def _click(main, dx: int, dy: int) -> None:
+    r = main.rectangle()
+    mouse.click(coords=(r.left + dx, r.top + dy))  # 창 모서리 기준 고정 오프셋(DPI 96)
+    time.sleep(0.8)
+
+
+def ensure_all_tab(main) -> None:
+    """카카오톡을 '채팅' 탭의 '전체' 목록으로 맞춘다. 맞추지 못하면 UiError."""
+    main.set_focus()
+    time.sleep(0.5)
+    _click(main, 32, 117)  # 왼쪽 칼럼의 채팅 아이콘(이미 채팅 탭이어도 무해)
+    img = main.capture_as_image()
+    if _dark_fraction(img, (86, 48, 120, 68)) < 0.1 or _dark_fraction(img, (152, 48, 222, 68)) > 0.05:
+        _click(main, 87, 57)  # 상단의 '채팅'(오픈채팅 탭이 선택된 경우)
+        img = main.capture_as_image()
+    if _dark_fraction(img, (100, 82, 132, 108)) < 0.5:
+        _click(main, 115, 95)  # '전체' 필터
+        img = main.capture_as_image()
+    if _dark_fraction(img, (86, 48, 120, 68)) < 0.1 or _dark_fraction(img, (100, 82, 132, 108)) < 0.5:
+        raise UiError("'채팅 - 전체' 탭으로 맞추지 못함 (창 크기·배율이 기준과 다름)")
+
+
+def _focus_list(main) -> None:
+    try:
+        main.descendants(class_name=LIST_CLASS)[0].set_focus()
+    except Exception as exc:  # 포커스를 못 잡으면 키 입력이 엉뚱한 곳으로 가므로 중단한다
+        raise UiError(f"방 목록에 포커스를 두지 못함: {exc}") from exc
+
+
+def _wait(predicate, timeout: float, step: float = 0.2):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if (value := predicate()):
+            return value
+        time.sleep(step)
+    return None
+
+
+def _open_selected(main):
+    before = {w.handle for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS)}
+    keyboard.send_keys("{ENTER}")
+
+    def new_room():
+        for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS):
+            if w.handle not in before and w.is_visible() and w.window_text():
+                return w
+        return None
+
+    return _wait(new_room, 4.0)
+
+
+def _export(room, target: Path) -> bool:
+    """방 창에서 Ctrl+S로 대화를 target에 저장한다. 저장되면 True."""
+    room.set_focus()
+    time.sleep(0.4)
+    keyboard.send_keys("^s")
+    dialog = _wait(lambda: next(iter(Desktop(backend="win32").windows(title="다른 이름으로 저장")), None), 4.0)
+    if dialog is None:
+        return False
+    keyboard.send_keys("^a")
+    keyboard.send_keys(str(target.resolve()), pause=0.02, with_spaces=True)
+    keyboard.send_keys("{ENTER}")
+
+    def stable():
+        if not target.exists():
+            return False
+        size = target.stat().st_size
+        time.sleep(0.5)
+        return size > 0 and size == target.stat().st_size
+
+    return bool(_wait(stable, 15.0, 0.3))
+
+
+def _close(room) -> None:
+    ctypes.windll.user32.PostMessageW(room.handle, WM_CLOSE, 0, 0)  # 완료 팝업이 있으면 close()가 실패한다
+    if not _wait(lambda: not ctypes.windll.user32.IsWindow(room.handle), 5.0):
+        raise UiError("방 창을 닫지 못함 (완료 팝업이 남았을 수 있음)")
+
+
+def walk_and_export(inbox: Path, limit: int | None = None, log=print) -> WalkResult:
+    """'전체' 탭 목록을 Home부터 한 행씩 내려가며 안읽음이 아닌 방을 inbox/<번호>.txt로 내보낸다."""
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    inbox.mkdir(parents=True, exist_ok=True)
+    main = _main_window()
+    ensure_all_tab(main)
+    result = WalkResult()
+    _focus_list(main)
+    keyboard.send_keys("{HOME}")
+    time.sleep(0.3)
+    left, top = main.rectangle().left, main.rectangle().top
+    mouse.move(coords=(left + 30, top + 700))  # 호버 띠가 생기지 않게 목록 밖으로 치운다
+
+    previous_fp = None
+    try:
+        while limit is None or result.rows < limit:
+            img = main.capture_as_image()
+            band = _selected_band(img)
+            if band is None:
+                raise UiError(f"{result.rows}번째 행에서 선택 띠를 찾지 못함")
+            fp = hashlib.md5(img.crop((66, band[0], img.size[0] - 5, band[1] + 1)).tobytes()).hexdigest()
+            if fp == previous_fp:
+                result.finished = True
+                break
+            previous_fp = fp
+            result.rows += 1
+            label = f"행 {result.rows}"
+
+            if _is_unread(img, band):
+                result.skipped_unread += 1
+            else:
+                room = _open_selected(main)
+                if room is None:
+                    result.export_failures.append(label)
+                else:
+                    label = room.window_text()
+                    target = inbox / f"{result.rows:05d}.txt"
+                    ok = _export(room, target)
+                    _close(room)
+                    if ok:
+                        result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
+                    else:
+                        result.export_failures.append(label)
+                    _focus_list(main)
+                    mouse.move(coords=(left + 30, top + 700))
+            if result.rows % 25 == 0:
+                log(f"  {result.rows}행 처리 (내보냄 {len(result.exported)})")
+            keyboard.send_keys("{DOWN}")
+            time.sleep(0.25)
+    finally:
+        try:
+            _focus_list(main)
+            keyboard.send_keys("{HOME}")  # 다음 실행이 끝에서 시작하지 않게 맨 위로 돌린다
+        except UiError:
+            pass
+    return result
