@@ -1,0 +1,137 @@
+import json
+
+from kakaotalk_archive.matcher import CloudRoom, match_room
+from kakaotalk_archive.naming import folder_name
+from kakaotalk_archive.parser import merge, parse_export, render_months
+from kakaotalk_archive.pipeline import Policy, process_inbox
+
+SEP1 = "--------------- 2024년 1월 2일 화요일 ---------------"
+SEP2 = "--------------- 2024년 2월 3일 토요일 ---------------"
+HEAD = "철수 님과 카카오톡 대화\n저장한 날짜 : 2024-03-01 10:00:00\n\n"
+BODY = f"""{SEP1}
+[철수] [오전 9:05] 안녕
+[나] [오전 9:06] 여러 줄
+둘째 줄
+[철수] [오후 1:00] 파일: a.pdf
+영희님이 들어왔습니다.
+{SEP2}
+[나] [오후 2:00] 사진
+"""
+
+
+def test_parse_structure():
+    ex = parse_export(HEAD + BODY)
+    assert ex.title == "철수" and ex.saved_at == "2024-03-01 10:00:00"
+    assert list(ex.days) == ["2024-01-02", "2024-02-03"]
+    msgs = ex.days["2024-01-02"].messages
+    assert msgs[1].lines == ("여러 줄", "둘째 줄")
+    assert len(msgs) == 3
+    assert ex.attachment_names == {"a.pdf"}
+
+
+def test_system_line_is_continuation_of_previous_message():
+    # 헤더 형식이 아닌 줄은 앞 메시지의 이어진 줄로 읽는다(여러 줄 메시지와 구분할 수 없음)
+    ex = parse_export(BODY)
+    msgs = ex.days["2024-01-02"].messages
+    assert msgs[2].lines == ("파일: a.pdf", "영희님이 들어왔습니다.")
+
+
+def test_fake_separator_without_weekday_is_body():
+    ex = parse_export(f"{SEP1}\n[a] [오전 9:00] x\n--------------- 2024년 1월 3일 ---------------\n")
+    assert list(ex.days) == ["2024-01-02"]
+
+
+def test_render_roundtrip():
+    ex = parse_export(HEAD + BODY)
+    text = "".join(render_months(ex).values())
+    assert text == BODY
+    assert parse_export(text).days["2024-01-02"].messages == ex.days["2024-01-02"].messages
+
+
+def test_merge_keeps_both_sides_and_is_idempotent():
+    old = parse_export(f"{SEP1}\n[a] [오전 9:00] 하나\n[a] [오전 9:01] 둘\n")
+    new = parse_export(f"{SEP1}\n[a] [오전 9:01] 둘\n[a] [오전 9:02] 셋\n{SEP2}\n[a] [오전 8:00] 다음날\n")
+    merged = merge(old, new)
+    assert [m.lines[0] for m in merged.days["2024-01-02"].messages] == ["하나", "둘", "셋"]
+    assert merged.message_count == 4
+    assert merge(merged, new).message_count == 4
+
+
+def test_merge_keeps_duplicate_identical_messages():
+    one = parse_export(f"{SEP1}\n[a] [오전 9:00] ㅋ\n[a] [오전 9:00] ㅋ\n")
+    assert merge(one, one).message_count == 2
+
+
+def test_folder_name_sanitizes():
+    assert folder_name("abc", 'a/b:c?') == "abc_a_b_c_"
+    assert folder_name("abc", "CON") == "abc__CON"
+    assert folder_name("abc", " . ") == "abc_제목없음"
+    assert len(folder_name("x" * 32, "가" * 200)) == 32 + 1 + 60
+
+
+def room(i, title, files=(), t="MultiChat"):
+    return CloudRoom(i, title, t, frozenset(files))
+
+
+def test_match_by_files_separates_same_title():
+    cloud = [room("1", "모임", ["a"]), room("2", "모임", ["b", "c"])]
+    assert match_room("모임", {"b"}, cloud, 2).room.id == "2"
+    assert match_room("모임", {"a", "b"}, cloud, 2).room is None  # 겹침이 같으면 구분 불가
+    assert match_room("모임", set(), cloud, 2).room is None
+
+
+def test_match_unique_title_without_files_and_failures():
+    cloud = [room("1", "혼자")]
+    m = match_room("혼자", set(), cloud, 1)
+    assert m.room.id == "1" and m.evidence == "unique-title"
+    assert match_room("혼자", set(), cloud, 2).room is None  # PC에 같은 이름이 둘
+    assert match_room("없음", set(), cloud, 1).room is None
+    assert match_room("혼자", {"x"}, [room("1", "혼자", ["y"])], 1).room is None  # 파일명 불일치
+
+
+def test_pipeline_end_to_end(tmp_path):
+    root = tmp_path / "archive"
+    (root / "_inbox").mkdir(parents=True)
+    (root / "_inbox" / "1.txt").write_text(HEAD + BODY, encoding="utf-8")
+    (root / "_inbox" / "2.txt").write_text("모르는방 님과 카카오톡 대화\n\n" + BODY, encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": [
+        {"hashedChatId": "id1", "title": "철수", "chatType": "DirectChat", "files": ["a.pdf"]},
+    ]}), encoding="utf-8")
+
+    report = process_inbox(root, snap, Policy())
+    assert [s[:3] for s in report.saved] == [("id1", "철수", 4)]
+    assert [u[0] for u in report.unclassified] == ["모르는방"]
+    assert (root / "id1_철수" / "messages" / "2024-01.txt").exists()
+    manifest = json.loads((root / "id1_철수" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["messageCount"] == 4 and manifest["firstDate"] == "2024-01-02"
+    assert not (root / "_inbox" / "1.txt").exists() and (root / "_inbox" / "2.txt").exists()
+
+    # 같은 내용 재처리는 새 메시지 0건, 제목이 바뀌면 폴더 이름을 맞춘다
+    snap.write_text(json.dumps({"rooms": [
+        {"hashedChatId": "id1", "title": "철수2", "chatType": "DirectChat", "files": ["a.pdf"]},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    (root / "_inbox" / "3.txt").write_text(HEAD.replace("철수", "철수2") + BODY, encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+    assert report.saved[0][2] == 0
+    assert (root / "id1_철수2" / "manifest.json").exists() and not (root / "id1_철수").exists()
+    assert report.renamed_rooms == [("철수", "철수2")]
+
+
+def test_policy_exclude_and_allow(tmp_path):
+    assert not Policy(exclude={"x"}).includes("x") and Policy(exclude={"x"}).includes("y")
+    assert Policy("allow", allow={"x"}).includes("x") and not Policy("allow").includes("y")
+
+
+def test_pipeline_merges_same_room_exported_twice(tmp_path):
+    root = tmp_path / "archive"
+    (root / "_inbox").mkdir(parents=True)
+    (root / "_inbox" / "1.txt").write_text(HEAD + BODY, encoding="utf-8")
+    (root / "_inbox" / "2.txt").write_text(HEAD + BODY + "[철수] [오후 3:00] 늦게 온 메시지\n", encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": [
+        {"hashedChatId": "id1", "title": "철수", "chatType": "DirectChat", "files": []},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+    assert [s[:3] for s in report.saved] == [("id1", "철수", 5)] and not report.unclassified
+    assert report.saved[0][3] == "unique-title"
