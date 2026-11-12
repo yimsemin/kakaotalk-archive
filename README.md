@@ -11,7 +11,7 @@ uv run python -m kakaotalk_archive snapshot --headed   # 최초 1회: 전용 Chr
 uv run python -m kakaotalk_archive download --dry-run  # 받을 항목 수·용량만 센다
 uv run python -m kakaotalk_archive download            # 첨부·사진·동영상을 방 폴더로 받는다(--room <방 ID>로 한 방만)
 uv run python -m kakaotalk_archive download --max-gb 5 --delay 1   # 1회 상한(5GB)과 요청 전 대기(1초). `--workers`로 동시 수(기본·최대 5)를 줄인다. 다시 실행하면 이어서 받는다
-uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json
+uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --max-minutes 30   # 시간 제한(생략하면 목록 끝까지)
 uv run python -m kakaotalk_archive process --cloud archive/cloud_snapshot.json  # 받아 둔 내보내기(archive/_inbox)만 저장
 uv run pytest
 ```
