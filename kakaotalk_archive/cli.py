@@ -1,4 +1,4 @@
-"""명령줄: run(순회+저장) / process(받아 둔 내보내기만 저장)."""
+"""명령줄: snapshot(톡클라우드 수집) / run(순회+저장) / process(받아 둔 내보내기만 저장)."""
 from __future__ import annotations
 
 import argparse
@@ -25,11 +25,22 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--cloud", type=Path, required=True, help="톡클라우드 스냅샷 JSON")
     run.add_argument("--limit", type=int, help="처리할 최대 행 수(시험용)")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
+    snap = sub.add_parser("snapshot", help="톡클라우드에서 방 목록·첨부 파일명 스냅샷을 모은다")
+    snap.add_argument("--out", type=Path, default=Path("archive/cloud_snapshot.json"))
+    snap.add_argument("--profile", type=Path, default=Path(".browser-profile"))
+    snap.add_argument("--limit", type=int, help="파일명을 모을 최대 방 수(시험용)")
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, required=True)
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
+
+    if args.cmd == "snapshot":
+        from .cloud import collect_snapshot  # Playwright는 이 명령에서만 불러온다
+
+        snapshot = collect_snapshot(args.profile, args.out, args.limit)
+        print(f"저장: {args.out} (방 {len(snapshot['rooms'])}개, 전체 수집 {'예' if snapshot['complete'] else '아니오(시험용)'})")
+        return 0
 
     policy = load_policy(args.config)
     walk = None

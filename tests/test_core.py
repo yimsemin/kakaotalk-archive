@@ -135,3 +135,12 @@ def test_pipeline_merges_same_room_exported_twice(tmp_path):
     report = process_inbox(root, snap, Policy())
     assert [s[:3] for s in report.saved] == [("id1", "철수", 5)] and not report.unclassified
     assert report.saved[0][3] == "unique-title"
+
+
+def test_cloud_response_parsing():
+    from kakaotalk_archive.cloud import parse_file_names, parse_rooms
+
+    rooms = parse_rooms([{"data": {"list": [{"hashedChatId": "a", "title": "방", "chatType": "MultiChat", "count": 3}]}}])
+    assert rooms == {"a": {"title": "방", "chatType": "MultiChat", "count": 3}}
+    names = parse_file_names([{"x": [{"originalFileName": "a.pdf"}, {"originalFileName": "b.pdf"}, {"id": 1}]}, {"y": {"originalFileName": "a.pdf"}}])
+    assert names == {"a.pdf", "b.pdf"}
