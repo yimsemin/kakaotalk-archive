@@ -9,7 +9,7 @@
 
 ## 실행과 검증
 
-Python은 `uv`로 프로젝트 `.venv`만 쓴다(`uv sync`). 아카이브·브라우저 프로필·로그는 프로젝트 폴더 안의 gitignore 경로에 둔다(`archive/`, `.browser-profile/`, `logs/`, `config.local.*`). 실행할 수 있는 기능은 아직 없고 `scripts/`에 Phase 0 시험 스크립트만 있다. 테스트·린트는 아직 없다.
+Python은 `uv`로 프로젝트 `.venv`만 쓴다(`uv sync`). 아카이브·브라우저 프로필·로그는 프로젝트 폴더 안의 gitignore 경로에 둔다(`archive/`, `.browser-profile/`, `logs/`, `config.local.*`). 코드는 `kakaotalk_archive/`(파서·병합·매칭·저장·UI 순회·CLI), 테스트는 `tests/`(`uv run pytest`), `scripts/`는 Phase 0 시험 스크립트다. 린트는 아직 없다.
 
 카카오톡 PC 자동화 규칙(시험으로 확인한 것, 자세한 내용은 [docs/phase0-findings.md](docs/phase0-findings.md)):
 

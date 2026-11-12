@@ -1,7 +1,18 @@
 # kakaotalk-archive
 
-Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 폴더에 평문으로 백업하고, 백업을 검증하며, 승인한 톡클라우드 파일만 정리하는 비공식 도구입니다. 개발 중이며 아직 실행할 수 있는 기능이 없습니다. 계획은 [docs/plan.md](docs/plan.md), 조사 결과는 [docs/phase0-findings.md](docs/phase0-findings.md)입니다.
+Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 폴더에 평문으로 백업하고, 백업을 검증하며, 승인한 톡클라우드 파일만 정리하는 비공식 도구입니다. 개발 중이며 현재 메시지 백업(Phase 1)만 있습니다. 사용법은 아래 "실행"을 봅니다. 계획은 [docs/plan.md](docs/plan.md), 조사 결과는 [docs/phase0-findings.md](docs/phase0-findings.md)입니다.
 
+
+## 실행
+
+```bash
+uv sync
+uv run python -m kakaotalk_archive run --cloud <톡클라우드 스냅샷.json>
+uv run python -m kakaotalk_archive process --cloud <톡클라우드 스냅샷.json>  # 받아 둔 내보내기(archive/_inbox)만 저장
+uv run pytest
+```
+
+`run`은 카카오톡 PC '전체' 탭을 순회해 방을 내보낸 뒤 저장하고 `archive/report.md`를 씁니다. 방 폴더는 `archive/<방 ID>_<제목>/`이고 `messages/YYYY-MM.txt`와 `manifest.json`이 들어 있습니다. 백업 범위는 PC에 저장된 대화입니다. 스냅샷 형식과 설정은 [docs/plan.md](docs/plan.md)에 있습니다.
 
 ## 읽음 처리 안내
 
