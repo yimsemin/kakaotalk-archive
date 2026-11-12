@@ -39,8 +39,9 @@ def load_policy(path: Path) -> Policy:
 @dataclass
 class Report:
     saved: list[tuple[str, str, int, str]] = field(default_factory=list)  # (ID, 제목, 늘어난 메시지, 근거)
+    local: list[tuple[str, str]] = field(default_factory=list)  # 클라우드에 없어 PC ID로 저장한 방 (제목, 사유)
     excluded: list[tuple[str, str]] = field(default_factory=list)
-    unclassified: list[tuple[str, str]] = field(default_factory=list)  # (제목, 사유)
+    skipped: list[tuple[str, str]] = field(default_factory=list)  # 저장하지 못한 방 (제목, 사유)
     new_rooms: list[str] = field(default_factory=list)
     removed_rooms: list[str] = field(default_factory=list)
     renamed_rooms: list[tuple[str, str]] = field(default_factory=list)
@@ -48,11 +49,13 @@ class Report:
     def markdown(self) -> str:
         out = [f"# 백업 보고서 ({datetime.now():%Y-%m-%d %H:%M})", ""]
         out.append(f"- 저장 {len(self.saved)}개 방, 새 메시지 {sum(s[2] for s in self.saved)}건")
-        out.append(f"- 분류 불가 {len(self.unclassified)}개 (백업하지 않음)")
+        out.append(f"- 클라우드에 없어 PC ID로 저장 {len(self.local)}개 방")
+        out.append(f"- 저장하지 못함 {len(self.skipped)}개 방")
         out.append(f"- 설정으로 제외 {len(self.excluded)}개")
         out.append(f"- 클라우드 방 목록 변화: 새 {len(self.new_rooms)}, 사라짐 {len(self.removed_rooms)}, 이름 변경 {len(self.renamed_rooms)}")
         for heading, rows in (
-            ("분류 불가", [f"{t} — {r}" for t, r in self.unclassified]),
+            ("클라우드에 없어 PC ID로 저장한 방", [f"{t} — {r}" for t, r in self.local]),
+            ("저장하지 못한 방", [f"{t} — {r}" for t, r in self.skipped]),
             ("새 클라우드 방", self.new_rooms),
             ("사라진 클라우드 방", self.removed_rooms),
             ("이름이 바뀐 방", [f"{a} → {b}" for a, b in self.renamed_rooms]),
@@ -123,19 +126,33 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
     for paths in claimed.values():
         if len(paths) > 1:  # 서로 다른 PC 방이 한 클라우드 방에 몰리면 섞이지 않게 멈춘다
             for path in paths:
-                matches[path] = Match(None, None, "여러 PC 방이 같은 클라우드 방에 매칭됨")
+                matches[path] = Match(None, None, "여러 PC 방이 같은 클라우드 방에 매칭되어 PC ID로 따로 저장")
 
+    local_claims: dict[str, str] = {}  # PC ID → 처음 쓴 방 제목(첫날 메시지가 같은 서로 다른 방 감지)
     for path, ex in exports:
         m = matches[path]
-        if m.room is None:
-            report.unclassified.append((ex.title or path.name, m.reason))
-        elif not policy.includes(m.room.id):
-            report.excluded.append((m.room.id, m.room.title))
-            path.unlink()
+        title = ex.title or path.name
+        local_id = ex.local_id
+        if m.room is not None:
+            room, evidence, reason = m.room, m.evidence or "", ""
+        elif local_id is None:
+            report.skipped.append((title, "대화가 비어 있어 방을 식별할 수 없음"))
+            continue
+        elif local_id in local_claims and local_claims[local_id] != title:
+            report.skipped.append((title, f"첫날 메시지가 '{local_claims[local_id]}'와 같아 구분되지 않음"))
+            continue
         else:
-            added = save_room(root, m.room, ex, m.evidence or "")
-            report.saved.append((m.room.id, m.room.title, added, m.evidence or ""))
+            local_claims[local_id] = title
+            room, evidence, reason = CloudRoom(local_id, title, "", frozenset()), "none", m.reason
+        if not policy.includes(room.id):
+            report.excluded.append((room.id, room.title))
             path.unlink()
+            continue
+        added = save_room(root, room, ex, evidence, reason, local_id)
+        (report.local if m.room is None else report.saved).append(
+            (title, reason) if m.room is None else (room.id, room.title, added, evidence)
+        )
+        path.unlink()
 
     _track_rooms(root, cloud, report)
     (root / "report.md").write_text(report.markdown(), encoding="utf-8")

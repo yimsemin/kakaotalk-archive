@@ -101,11 +101,14 @@ def test_pipeline_end_to_end(tmp_path):
 
     report = process_inbox(root, snap, Policy())
     assert [s[:3] for s in report.saved] == [("id1", "철수", 4)]
-    assert [u[0] for u in report.unclassified] == ["모르는방"]
+    assert [t for t, _ in report.local] == ["모르는방"] and not report.skipped
+    local_dirs = [d for d in root.glob("pc-*") if d.is_dir()]
+    assert len(local_dirs) == 1 and (local_dirs[0] / "messages" / "2024-01.txt").exists()
+    assert json.loads((local_dirs[0] / "manifest.json").read_text(encoding="utf-8"))["chatType"] is None
     assert (root / "id1_철수" / "messages" / "2024-01.txt").exists()
     manifest = json.loads((root / "id1_철수" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["messageCount"] == 4 and manifest["firstDate"] == "2024-01-02"
-    assert not (root / "_inbox" / "1.txt").exists() and (root / "_inbox" / "2.txt").exists()
+    assert not any((root / "_inbox").glob("*.txt"))
 
     # 같은 내용 재처리는 새 메시지 0건, 제목이 바뀌면 폴더 이름을 맞춘다
     snap.write_text(json.dumps({"rooms": [
@@ -133,7 +136,7 @@ def test_pipeline_merges_same_room_exported_twice(tmp_path):
         {"hashedChatId": "id1", "title": "철수", "chatType": "DirectChat", "files": []},
     ]}, ensure_ascii=False), encoding="utf-8")
     report = process_inbox(root, snap, Policy())
-    assert [s[:3] for s in report.saved] == [("id1", "철수", 5)] and not report.unclassified
+    assert [s[:3] for s in report.saved] == [("id1", "철수", 5)] and not report.local and not report.skipped
     assert report.saved[0][3] == "unique-title"
 
 
@@ -144,3 +147,34 @@ def test_cloud_response_parsing():
     assert rooms == {"a": {"title": "방", "chatType": "MultiChat", "count": 3}}
     names = parse_file_names([{"x": [{"originalFileName": "a.pdf"}, {"originalFileName": "b.pdf"}, {"id": 1}]}, {"y": {"originalFileName": "a.pdf"}}])
     assert names == {"a.pdf", "b.pdf"}
+
+
+def test_local_room_is_adopted_when_cloud_match_appears(tmp_path):
+    root = tmp_path / "archive"
+    inbox = root / "_inbox"
+    inbox.mkdir(parents=True)
+    empty = tmp_path / "empty.json"
+    empty.write_text(json.dumps({"rooms": []}), encoding="utf-8")
+    (inbox / "1.txt").write_text(HEAD + BODY, encoding="utf-8")
+    process_inbox(root, empty, Policy())
+    assert len(list(root.glob("pc-*"))) == 1
+
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": [
+        {"hashedChatId": "id1", "title": "철수", "chatType": "DirectChat", "files": ["a.pdf"]},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    (inbox / "1.txt").write_text(HEAD + BODY + "[철수] [오후 3:00] 새 메시지\n", encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+    assert report.saved[0][2] == 1  # 옮겨 온 4건은 새 메시지가 아니다
+    assert not list(root.glob("pc-*")) and (root / "id1_철수").is_dir()
+    assert json.loads((root / "id1_철수" / "manifest.json").read_text(encoding="utf-8"))["messageCount"] == 5
+
+
+def test_empty_export_is_skipped_not_saved(tmp_path):
+    root = tmp_path / "archive"
+    (root / "_inbox").mkdir(parents=True)
+    (root / "_inbox" / "1.txt").write_text("빈방 님과 카카오톡 대화\n저장한 날짜 : 2024-03-01 10:00:00\n", encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+    assert [t for t, _ in report.skipped] == ["빈방"] and not report.local

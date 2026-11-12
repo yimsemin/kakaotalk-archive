@@ -1,6 +1,7 @@
 """카카오톡 PC 대화 내보내기 텍스트의 파싱·병합·재출력."""
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -55,6 +56,15 @@ class Export:
                 if m.sender is not None and (hit := FILE_LINE.match(m.lines[0])):
                     names.add(hit.group(1))
         return names
+
+    @property
+    def local_id(self) -> str | None:
+        """클라우드 ID가 없는 방의 고정 ID. 가장 오래된 날의 앞쪽 메시지로 만들고 방 이름은 쓰지 않는다(이름이 바뀌어도 유지)."""
+        if not self.days:
+            return None
+        iso, day = next(iter(self.days.items()))
+        basis = "\n".join([iso, *(repr(m.key) for m in day.messages[:3])])
+        return "pc-" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
 
     @property
     def date_range(self) -> tuple[str, str] | None:
