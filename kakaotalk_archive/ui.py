@@ -13,6 +13,9 @@ from pathlib import Path
 
 from pywinauto import Desktop, keyboard, mouse
 
+from .parser import newest_message_time_of_file
+from .walk_policy import FAILURE_LIMIT, StopRule
+
 WM_CLOSE = 0x0010
 ROOM_CLASS = "EVA_Window_Dblclk"
 LIST_CLASS = "EVA_VH_ListControl_Dblclk"
@@ -29,6 +32,8 @@ class WalkResult:
     export_failures: list[str] = field(default_factory=list)  # 방 제목 또는 행 번호
     exported: list[Path] = field(default_factory=list)
     finished: bool = False  # 목록 끝까지 갔는가
+    stopped_by_rule: bool = False  # 지난번 기준 시각 이전의 방이 연달아 나와 멈췄는가
+    aborted: str = ""  # 연속 실패 등으로 중단한 이유
 
 
 def _main_window():
@@ -81,6 +86,9 @@ def ensure_all_tab(main) -> None:
     time.sleep(0.5)
     _click(main, 32, 117)  # 왼쪽 칼럼의 채팅 아이콘(이미 채팅 탭이어도 무해)
     img = main.capture_as_image()
+    if _dark_fraction(img, (100, 137, 132, 165)) > 0.5 and _dark_fraction(img, (100, 82, 132, 108)) < 0.3:
+        _click(main, 362, 103)  # 검색창이 열려 있으면 레이아웃이 아래로 밀려 좌표가 어긋난다: 오른쪽의 X로 닫는다
+        img = main.capture_as_image()
     if _dark_fraction(img, (86, 48, 120, 68)) < 0.1 or _dark_fraction(img, (152, 48, 222, 68)) > 0.05:
         _click(main, 87, 57)  # 상단의 '채팅'(오픈채팅 탭이 선택된 경우)
         img = main.capture_as_image()
@@ -161,8 +169,27 @@ def _close(room) -> None:
         raise UiError("방 창을 닫지 못함 (완료 팝업이 남았을 수 있음)")
 
 
-def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_seconds: float | None = None) -> WalkResult:
-    """'전체' 탭 목록을 Home부터 한 행씩 내려가며 안읽음이 아닌 방을 inbox/<번호>.txt로 내보낸다."""
+def _export_selected(main, target: Path) -> tuple[bool, str]:
+    """선택된 행의 방을 열어 target으로 내보내고 닫는다. (저장됨, 방 제목)을 돌려준다."""
+    room = _open_selected(main) or _open_selected(main)  # 일시적으로 안 열리면 한 번 더
+    if room is None:
+        _recover(main)
+        return False, ""
+    title = room.window_text()
+    ok, seen = _export(room, target)
+    if not ok and not seen:
+        ok, seen = _export(room, target)  # 저장 대화상자가 안 뜬 경우에만 한 번 더
+    if not ok:
+        _recover(main)
+    _close(room)
+    _focus_list(main)
+    return ok, title
+
+
+def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_seconds: float | None = None,
+                    stop_rule: StopRule | None = None) -> WalkResult:
+    """'전체' 탭 목록을 Home부터 한 행씩 내려가며 안읽음이 아닌 방을 inbox/<번호>.txt로 내보낸다.
+    stop_rule이 있으면 내보낸 방의 가장 최근 메시지 시각으로 어디서 멈출지 판단한다(없으면 끝까지)."""
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     inbox.mkdir(parents=True, exist_ok=True)
     main = _main_window()
@@ -175,6 +202,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     mouse.move(coords=(left + 30, top + 700))  # 호버 띠가 생기지 않게 목록 밖으로 치운다
 
     previous_fp = None
+    failures = 0  # 연속 실패 수
     try:
         started = time.monotonic()
         while (limit is None or result.rows < limit) and (max_seconds is None or time.monotonic() - started < max_seconds):
@@ -199,30 +227,25 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     break
             previous_fp = fp
             result.rows += 1
-            label = f"행 {result.rows}"
 
             if _is_unread(img, band):
                 result.skipped_unread += 1
             else:
-                room = _open_selected(main) or _open_selected(main)  # 일시적으로 안 열리면 한 번 더
-                if room is None:
-                    result.export_failures.append(label)
-                    _recover(main)
+                target = inbox / f"{result.rows:05d}.txt"
+                ok, title = _export_selected(main, target)
+                mouse.move(coords=(left + 30, top + 700))
+                if ok:
+                    failures = 0
+                    result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
+                    if stop_rule and stop_rule.observe(result.rows, newest_message_time_of_file(target)):
+                        result.stopped_by_rule = True
+                        break
                 else:
-                    label = room.window_text()
-                    target = inbox / f"{result.rows:05d}.txt"
-                    ok, seen = _export(room, target)
-                    if not ok and not seen:
-                        ok, seen = _export(room, target)  # 저장 대화상자가 안 뜬 경우에만 한 번 더
-                    if not ok:
-                        _recover(main)
-                    _close(room)
-                    if ok:
-                        result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
-                    else:
-                        result.export_failures.append(label)
-                    _focus_list(main)
-                    mouse.move(coords=(left + 30, top + 700))
+                    failures += 1
+                    result.export_failures.append(title or f"행 {result.rows}")
+                    if failures >= FAILURE_LIMIT:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
+                        result.aborted = f"방 열기·저장이 연속 {FAILURE_LIMIT}번 실패해 중단"
+                        break
             if result.rows % 25 == 0:
                 log(f"  {result.rows}행 처리 (내보냄 {len(result.exported)})")
             keyboard.send_keys("{DOWN}")
@@ -231,6 +254,75 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
         try:
             _focus_list(main)
             keyboard.send_keys("{HOME}")  # 다음 실행이 끝에서 시작하지 않게 맨 위로 돌린다
+        except UiError:
+            pass
+    return result
+
+
+@dataclass
+class UnreadResult:
+    exported: list[Path] = field(default_factory=list)
+    export_failures: list[str] = field(default_factory=list)
+    rounds: int = 0  # 안읽음 탭을 위에서부터 처리한 횟수(그 사이 새 대화가 오면 다시 한다)
+    emptied: bool = False  # 안읽음 탭이 비었는가
+    aborted: str = ""
+
+
+def _set_filter(main, which: str) -> None:
+    """'전체' 또는 '안읽음' 필터로 바꾼다. 맞추지 못하면 UiError."""
+    box = {"all": (100, 82, 132, 108), "unread": (146, 82, 176, 108)}[which]
+    click = {"all": (115, 95), "unread": (160, 95)}[which]
+    if _dark_fraction(main.capture_as_image(), box) < 0.5:
+        _click(main, *click)
+    if _dark_fraction(main.capture_as_image(), box) < 0.5:
+        raise UiError(f"'{'전체' if which == 'all' else '안읽음'}' 필터로 바꾸지 못함")
+
+
+def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = None, max_rooms: int = 1000) -> UnreadResult:
+    """안읽음 탭의 방을 위에서부터 하나씩 열어(읽음 처리됨) 내보낸다. 탭이 빌 때까지 반복하고, 비었다고 본 뒤에도
+    잠시 기다려 새 대화가 오면 다시 위에서부터 처리한다. 사용자가 읽기를 승인했을 때만 호출한다."""
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    inbox.mkdir(parents=True, exist_ok=True)
+    main = _main_window()
+    ensure_all_tab(main)
+    result = UnreadResult()
+    _set_filter(main, "unread")
+    failures, started = 0, time.monotonic()
+    left, top = main.rectangle().left, main.rectangle().top
+    try:
+        while len(result.exported) + len(result.export_failures) < max_rooms:
+            if max_seconds is not None and time.monotonic() - started >= max_seconds:
+                result.aborted = "시간 제한에 도달"
+                break
+            _focus_list(main)
+            keyboard.send_keys("{HOME}")
+            time.sleep(0.6)
+            mouse.move(coords=(left + 30, top + 700))
+            if _selected_band(main.capture_as_image()) is None:  # 비었다. 그 사이 새 대화가 왔는지 한 번 더 본다
+                time.sleep(5)
+                _focus_list(main)
+                keyboard.send_keys("{HOME}")
+                time.sleep(0.6)
+                if _selected_band(main.capture_as_image()) is None:
+                    result.emptied = True
+                    break
+            result.rounds += 1
+            target = inbox / f"unread_{len(result.exported) + len(result.export_failures):05d}.txt"
+            ok, title = _export_selected(main, target)
+            if ok:
+                failures = 0
+                result.exported.append(target)
+            else:
+                failures += 1
+                result.export_failures.append(title or "(열리지 않음)")
+                if failures >= FAILURE_LIMIT:
+                    result.aborted = f"방 열기·저장이 연속 {FAILURE_LIMIT}번 실패해 중단"
+                    break
+            if len(result.exported) % 10 == 0 and result.exported:
+                log(f"  안읽음 {len(result.exported)}개 처리")
+    finally:
+        try:
+            _set_filter(main, "all")
         except UiError:
             pass
     return result

@@ -21,6 +21,7 @@ class Policy:
     exclude: set[str] = field(default_factory=set)
     allow: set[str] = field(default_factory=set)
     match: dict[str, str] = field(default_factory=dict)
+    pinned_rows: int = 0  # 목록 맨 위에 고정(핀)한 방의 수. 최근 순서가 아니라서 순회의 멈춤 판단에서 뺀다([walk] pinned_rows)
 
     def includes(self, room_id: str) -> bool:
         if self.mode == "allow":
@@ -36,7 +37,7 @@ def load_policy(path: Path) -> Policy:
     mode = table.get("mode", "all")
     if mode not in ("all", "allow"):
         raise SystemExit(f"{path}: [backup] mode는 'all' 또는 'allow'여야 합니다")
-    return Policy(mode, set(table.get("exclude", [])), set(table.get("allow", [])), dict(data.get("match", {})))
+    return Policy(mode, set(table.get("exclude", [])), set(table.get("allow", [])), dict(data.get("match", {})), int(data.get("walk", {}).get("pinned_rows", 0)))
 
 
 @dataclass
@@ -111,6 +112,7 @@ def _same_room_key(ex: Export, path: Path) -> tuple:
 
 
 def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
+    root.mkdir(parents=True, exist_ok=True)
     cloud = load_snapshot(snapshot)
     cloud_by_id = {r.id: r for r in cloud}
     report = Report()
