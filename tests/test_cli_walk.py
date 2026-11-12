@@ -1,0 +1,118 @@
+import json
+import sys
+import types
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from kakaotalk_archive import cli
+
+
+@dataclass
+class FakeWalk:
+    rows: int = 10
+    exported: list = field(default_factory=lambda: [Path("a")])
+    skipped_unread: int = 0
+    export_failures: list = field(default_factory=list)
+    finished: bool = True
+    stopped_by_rule: bool = False
+    aborted: str = ""
+
+
+@dataclass
+class FakeUnread:
+    exported: list = field(default_factory=lambda: [Path("u")])
+    export_failures: list = field(default_factory=list)
+    rounds: int = 1
+    emptied: bool = True
+    aborted: str = ""
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """화면 조작 모듈을 가짜로 바꿔 CLI 흐름만 시험한다. calls에 호출 기록이 쌓인다."""
+    calls = {"walk": [], "unread": []}
+    behavior = {"walk": FakeWalk(), "unread": FakeUnread()}
+    fake = types.ModuleType("kakaotalk_archive.ui")
+
+    class UiError(RuntimeError):
+        pass
+
+    def walk_and_export(inbox, limit=None, log=print, max_seconds=None, stop_rule=None):
+        calls["walk"].append(stop_rule)
+        return behavior["walk"]
+
+    def read_unread_and_export(inbox, log=print, max_seconds=None, max_rooms=1000):
+        calls["unread"].append(True)
+        return behavior["unread"]
+
+    fake.UiError, fake.walk_and_export, fake.read_unread_and_export = UiError, walk_and_export, read_unread_and_export
+    monkeypatch.setitem(sys.modules, "kakaotalk_archive.ui", fake)
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
+    archive = tmp_path / "archive"
+
+    def go(*extra):
+        return cli.main(["--archive", str(archive), "--config", str(tmp_path / "none.toml"), "run", "--cloud", str(snap), "--yes", *extra])
+
+    return go, calls, behavior, archive
+
+
+def state(archive):
+    return json.loads((archive / "walk_state.json").read_text(encoding="utf-8"))
+
+
+def test_first_run_goes_to_the_end_then_next_run_stops_before_the_covered_time(run):
+    go, calls, behavior, archive = run
+    assert go() == 0
+    assert calls["walk"][0].stop_before is None  # 기준 시각이 없으면 끝까지
+    covered = datetime.fromisoformat(state(archive)["coveredThrough"])
+
+    behavior["walk"] = FakeWalk(finished=False, stopped_by_rule=True)  # 멈춤 규칙으로 끝난 순회도 완료로 인정
+    assert go() == 0
+    assert calls["walk"][1].stop_before == covered - timedelta(minutes=2)
+    assert datetime.fromisoformat(state(archive)["coveredThrough"]) >= covered
+
+
+def test_full_ignores_covered_time_and_since_overrides_it(run):
+    go, calls, behavior, archive = run
+    go()
+    go("--full")
+    assert calls["walk"][1].stop_before is None
+    go("--since", "2026-01-01")
+    assert calls["walk"][2].stop_before == datetime(2026, 1, 1)
+
+
+def test_shallow_since_does_not_advance_the_covered_time(run):
+    go, calls, behavior, archive = run
+    go()
+    before = state(archive)["coveredThrough"]
+    future = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")  # 기준 시각보다 얕은 기간 지정
+    go("--since", future)
+    assert state(archive)["coveredThrough"] == before
+
+
+def test_incomplete_or_aborted_pass_is_not_recorded_and_exits_with_error(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(finished=False, aborted="연속 실패")
+    assert go() == 2
+    assert not (archive / "walk_state.json").exists()
+    behavior["walk"] = FakeWalk(finished=False)  # --limit/--max-minutes로 끊긴 순회
+    assert go() == 0 and not (archive / "walk_state.json").exists()
+
+
+def test_unread_flows(run, capsys):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(skipped_unread=3)
+    assert go() == 0 and not calls["unread"]  # 기본은 안읽음을 읽지 않고 알리기만 한다
+    assert "--only-unread" in capsys.readouterr().out
+
+    assert go("--only-unread") == 0 and len(calls["walk"]) == 1 and len(calls["unread"]) == 1  # 안읽음만
+    assert go("--read-unread") == 0 and len(calls["walk"]) == 2 and len(calls["unread"]) == 2  # 일반 순회 뒤 안읽음
+    out = capsys.readouterr().out
+    assert "폰이나 다른 기기" in out  # 읽는 동안 다른 곳에서 읽지 말라는 안내
+
+    behavior["unread"] = FakeUnread(emptied=False, aborted="연속 실패")
+    assert go("--only-unread") == 2

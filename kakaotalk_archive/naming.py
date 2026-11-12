@@ -1,0 +1,32 @@
+"""방 폴더 이름: <고정 ID>_<대화방 제목> (제목은 Windows에서 안전하게 정리)."""
+import os
+import re
+from datetime import datetime
+
+_FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE)
+MAX_TITLE = 60
+
+
+def safe_title(title: str) -> str:
+    text = re.sub(r"\s+", " ", _FORBIDDEN.sub("_", title)).strip(" .")
+    text = text[:MAX_TITLE].strip(" .")
+    if not text:
+        return "제목없음"
+    return f"_{text}" if _RESERVED.match(text) else text
+
+
+def folder_name(room_id: str, title: str) -> str:
+    return f"{room_id}_{safe_title(title)}"
+
+
+def attachment_name(created_ms: int | str, item_id: str, original: str | None, extension: str | None) -> str:
+    """첨부 파일 이름: <생성 시각>_<항목 ID>[_<원래 이름>].<확장자>. 항목 ID로 고유하고 같은 파일을 다시 받아도 이름이 같다."""
+    stamp = datetime.fromtimestamp(int(created_ms) / 1000).strftime("%Y%m%d-%H%M%S") if created_ms else "00000000-000000"
+    if original:
+        stem, ext = os.path.splitext(original)
+        stem = re.sub(r"\s+", " ", _FORBIDDEN.sub("_", stem)).strip(" .")[:80]
+        ext = _FORBIDDEN.sub("_", ext)[:12]
+    else:
+        stem, ext = "", (f".{extension}" if extension else "")
+    return f"{stamp}_{item_id}" + (f"_{stem}" if stem else "") + ext
