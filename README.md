@@ -13,7 +13,7 @@ uv run python -m kakaotalk_archive process --cloud archive/cloud_snapshot.json  
 uv run pytest
 ```
 
-`run`은 카카오톡 PC '전체' 탭을 순회해 방을 내보낸 뒤 저장하고 `archive/report.md`를 씁니다. 방 폴더는 `archive/<방 ID>_<제목>/`이고 `messages/YYYY-MM.txt`와 `manifest.json`이 들어 있습니다. 백업 범위는 PC에 저장된 대화입니다. 스냅샷 형식과 설정은 [docs/plan.md](docs/plan.md)에 있습니다.
+`run`은 카카오톡 PC '전체' 탭을 순회해 방을 내보낸 뒤 저장하고 `archive/report.md`를 씁니다. 방 폴더는 `archive/<방 ID>_<제목>/`(톡클라우드에 없는 방은 `pc-…` ID)이고 `messages/YYYY-MM.txt`와 `manifest.json`이 들어 있습니다. 백업 범위는 PC에 저장된 대화입니다. 스냅샷 형식과 설정은 [docs/plan.md](docs/plan.md)에 있습니다.
 
 ## 읽음 처리 안내
 
