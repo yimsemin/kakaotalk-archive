@@ -15,6 +15,9 @@
 - 로그인한 브라우저 세션 안에서 `fetch`로 직접 호출할 수 있다. 쿠키(`credentials: include`)와 `Accept: application/json+javascript` 헤더가 필요하고 헤더가 없으면 403이다. 세션 밖에서는 호출하지 않는다. 방 상세 화면 주소는 `/photo/<hashedChatId>`, `/file/<hashedChatId>`다.
 - 방 필드: `chatId`(44자 Base64 계열), `hashedChatId`, `title`, `chatType`, `memberCount`, `count`, `size`, `joined`, `warehouse`.
 - 방 목록과 항목 목록의 응답은 `{items: [...], hasMore}`이다. 항목 목록은 `chatId`(44자)로 조회하고 `fetchCount=100`, `direction=ASC`, `joined=<방의 joined>`를 쓴다. 다음 페이지는 `offset=<마지막 항목의 drawerId>`이며 `hasMore`가 false일 때까지 이어 읽는다(520개 방을 6번에 중복 없이 읽음).
+- 항목의 `url`(`drawer-cdn.kakao.com`)은 로그인 세션으로 받는다(세션 없이는 401). 파일·사진·동영상 모두 `url`을 쓰며 목록 응답에는 원본용 `urlHq`가 없다. 대부분 받은 크기가 `size`와 같지만 일부 사진(예: 한 방의 591개 중 34개)은 `url`이 `size`와 다른 크기의 파일을 준다(원본 3024×4032 JPEG 2.2MB가 51KB). 손상이 아니라 서버가 보관한 파일이 다른 것으로 보인다(원인은 확인하지 못함).
+- 목록 응답의 `createdAt`·`size`·`count`는 문자열이다.
+- 전체 클라우드는 항목 31,675개, 약 103GB다(시험 계정, 사진/동영상+파일).
 - 항목 필드: `id`, `chatId`, `hashedChatId`, `contentLogId`, `drawerId`, `authorId`, `contentType`(IMAGE·FILE 등), `mimeType`, `extension`, `size`, `createdAt`(ms), `originalFileName`(파일), `width`·`height`(이미지), `url`. `hasMore`와 `totalCount`로 페이지를 넘긴다.
 - `chatType`은 `MemoChat`(나와의 대화), `DirectChat`(1:1), `MultiChat`(그룹)이다. 사진/동영상 방 445개는 1·175·269, 파일 방 187개는 1·73·113이었다.
 - 방 이름은 고유하지 않다(이름이 같은 방 4쌍, `(알수없음)` 여러 개). 매칭은 이름이 아니라 ID로 한다.
