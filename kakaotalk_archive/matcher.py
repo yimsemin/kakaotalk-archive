@@ -1,4 +1,4 @@
-"""PC 방(내보내기)을 톡클라우드 방(ID)에 매칭한다. 확인할 수 없으면 추측하지 않고 분류 불가로 둔다."""
+"""PC 방(내보내기)을 톡클라우드 방(ID)에 매칭한다. 확인할 수 없으면 추측하지 않고 매칭하지 않는다(호출자가 PC ID로 저장한다)."""
 from __future__ import annotations
 
 import json
@@ -20,7 +20,7 @@ class CloudRoom:
 class Match:
     room: CloudRoom | None
     evidence: str | None  # "files"(첨부 파일명 겹침) | "unique-title"(양쪽에서 이름이 유일)
-    reason: str  # 분류 불가 사유(매칭되면 빈 문자열)
+    reason: str  # 매칭하지 못한 사유(매칭되면 빈 문자열)
 
 
 def load_snapshot(path: Path) -> list[CloudRoom]:

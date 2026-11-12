@@ -1,6 +1,6 @@
 # kakaotalk-archive
 
-Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 폴더에 평문으로 백업하고, 백업을 검증하며, 승인한 톡클라우드 파일만 정리하는 비공식 도구입니다. 개발 중이며 현재 메시지 백업(Phase 1)과 톡클라우드 첨부·미디어 다운로드(Phase 2)가 있습니다. 사용법은 아래 "실행"을 봅니다. 계획은 [docs/plan.md](docs/plan.md), 조사 결과는 [docs/phase0-findings.md](docs/phase0-findings.md)입니다.
+Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 폴더에 평문으로 백업하고, 백업을 검증하며, 승인한 톡클라우드 파일만 정리하는 비공식 도구입니다. 개발 중이며 현재 메시지 백업(Phase 1)과 톡클라우드 첨부·미디어 다운로드(Phase 2)가 있습니다. 사용법은 아래 "실행"을 봅니다. 계획은 [docs/plan.md](docs/plan.md), 확인한 사실은 [docs/findings.md](docs/findings.md), 카카오톡 순회 실행 절차는 [docs/runbook.md](docs/runbook.md)입니다.
 
 
 ## 실행
