@@ -50,6 +50,11 @@ class Export:
         return sum(len(d.messages) for d in self.days.values())
 
     @property
+    def has_body(self) -> bool:
+        """보낸 사람이 있는 메시지가 하나라도 있는가(입퇴장 같은 시스템 줄만 있으면 False)."""
+        return any(m.sender is not None for d in self.days.values() for m in d.messages)
+
+    @property
     def attachment_names(self) -> set[str]:
         names = set()
         for day in self.days.values():

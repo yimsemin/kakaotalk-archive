@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .index import build_index
 from .matcher import BACKUP_TYPES, CloudRoom, Match, load_snapshot, match_room
 from .parser import Export, parse_export
 from .store import load_existing, save_room
@@ -46,6 +47,7 @@ class Report:
     local: list[tuple[str, str]] = field(default_factory=list)  # 클라우드에 없어 PC ID로 저장한 방 (제목, 사유)
     excluded: list[tuple[str, str]] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)  # 저장하지 못한 방 (제목, 사유)
+    empty: list[str] = field(default_factory=list)  # 메시지 본문이 없어(비었거나 입퇴장 기록만) 저장하지 않은 PC 전용 방
     new_rooms: list[str] = field(default_factory=list)
     removed_rooms: list[str] = field(default_factory=list)
     renamed_rooms: list[tuple[str, str]] = field(default_factory=list)
@@ -56,13 +58,14 @@ class Report:
         out = [f"# 백업 보고서 ({datetime.now():%Y-%m-%d %H:%M})", ""]
         out.append(f"- 저장 {len(self.saved)}개 방, 새 메시지 {sum(s[2] for s in self.saved)}건")
         out.append(f"- 클라우드에 없어 PC ID로 저장 {len(self.local)}개 방")
-        out.append(f"- 저장하지 못함 {len(self.skipped)}개 방")
+        out.append(f"- 저장하지 못함 {len(self.skipped)}개 방, 내용 없어 저장 안 함 {len(self.empty)}개 방")
         out.append(f"- 매칭이 불확실한 방 {len(self.uncertain)}개, 합쳐 정리한 PC ID 폴더 {self.merged_local}개")
         out.append(f"- 설정으로 제외 {len(self.excluded)}개")
         out.append(f"- 클라우드 방 목록 변화: 새 {len(self.new_rooms)}, 사라짐 {len(self.removed_rooms)}, 이름 변경 {len(self.renamed_rooms)}")
         for heading, rows in (
             ("클라우드에 없어 PC ID로 저장한 방", [f"{t} — {r}" for t, r in self.local]),
             ("저장하지 못한 방", [f"{t} — {r}" for t, r in self.skipped]),
+            ("내용이 없어 저장하지 않은 방(비었거나 입퇴장 기록만 있는 PC 전용 방)", self.empty),
             ('매칭이 불확실한 방(이름이 같은 PC 방이 여럿, 파일명 근거 없음). 맞는 클라우드 방을 아시면 config.local.toml의 [match]에 `<PC 방 ID> = "<클라우드 방 ID>"`(PC 전용이면 "none")를 적으세요',
              [f"{t} ({lid})" for t, lid in self.uncertain]),
             ("새 클라우드 방", self.new_rooms),
@@ -184,6 +187,10 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
         local_id = ex.local_id
         if m.room is not None:
             room, evidence, reason = m.room, m.evidence or "", ""
+        elif not ex.has_body:  # 클라우드 방과 맞지 않는 방이 입퇴장 기록뿐이면 백업할 내용이 없다
+            report.empty.append(title)
+            path.unlink()
+            continue
         elif local_id is None:
             report.skipped.append((title, "대화가 비어 있어 방을 식별할 수 없음"))
             continue
@@ -218,4 +225,5 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
     _track_rooms(state, cloud, report)
     (root / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     (root / "report.md").write_text(report.markdown(), encoding="utf-8")
+    build_index(root)
     return report

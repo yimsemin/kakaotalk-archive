@@ -109,6 +109,9 @@ def test_pipeline_end_to_end(tmp_path):
     manifest = json.loads((root / "id1_철수" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["messageCount"] == 4 and manifest["firstDate"] == "2024-01-02"
     assert not any((root / "_inbox").glob("*.txt"))
+    index = (root / "index.md").read_text(encoding="utf-8").splitlines()
+    assert sum(1 for line in index if line.startswith("| 2024-")) == 2
+    assert any("철수" in line and "id1_철수" in line for line in index)
 
     # 같은 내용 재처리는 새 메시지 0건, 제목이 바뀌면 폴더 이름을 맞춘다
     snap.write_text(json.dumps({"rooms": [
@@ -177,7 +180,20 @@ def test_empty_export_is_skipped_not_saved(tmp_path):
     snap = tmp_path / "snap.json"
     snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
     report = process_inbox(root, snap, Policy())
-    assert [t for t, _ in report.skipped] == ["빈방"] and not report.local
+    assert report.empty == ["빈방"] and not report.local and not report.skipped
+    assert not list(root.glob("pc-*")) and not list((root / "_inbox").glob("*.txt"))
+
+
+def test_room_with_only_join_leave_lines_is_not_saved(tmp_path):
+    root = tmp_path / "archive"
+    (root / "_inbox").mkdir(parents=True)
+    head = "스태프방 님과 카카오톡 대화\n저장한 날짜 : 2024-03-01 10:00:00\n\n"
+    body = "--------------- 2019년 12월 13일 금요일 ---------------\n김성결님이 나갔습니다.\n"
+    (root / "_inbox" / "1.txt").write_text(head + body, encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+    assert report.empty == ["스태프방"] and not list(root.glob("pc-*"))
 
 
 def _snapshot(tmp_path, *rooms):
