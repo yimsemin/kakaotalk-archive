@@ -142,3 +142,15 @@ def test_verify_writes_report_and_succeeds_on_an_empty_archive(tmp_path):
     archive.mkdir()
     assert cli.main(["--archive", str(archive), "verify"]) == 0
     assert "검증 보고서" in (archive / "verify.md").read_text(encoding="utf-8")
+
+
+def test_snapshot_defaults_to_a_file_inside_the_archive(tmp_path, monkeypatch):
+    seen = {}
+
+    async def fake_collect(profile, out, limit, headed=False):
+        seen["out"] = out
+        return {"rooms": [], "complete": True}
+
+    monkeypatch.setattr("kakaotalk_archive.cloud.collect_snapshot", fake_collect)
+    assert cli.main(["--archive", str(tmp_path / "a"), "snapshot"]) == 0
+    assert seen["out"] == tmp_path / "a" / "cloud_snapshot.json"

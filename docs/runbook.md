@@ -14,7 +14,7 @@
 ## 준비(카카오톡을 건드리지 않는다)
 
 1. `uv sync`, `uv run pytest`가 통과하는지 확인한다.
-2. 톡클라우드 스냅샷을 새로 만든다: `uv run python -m kakaotalk_archive snapshot` (화면 없이 실행). 로그인이 풀렸다는 오류가 나면 `--headed`로 실행해 사용자가 로그인하게 한다.
+2. 톡클라우드 스냅샷을 새로 만든다: `uv run python -m kakaotalk_archive snapshot --headed`. 로그인 세션이 창을 닫으면 사라지므로(창 없는 실행은 로그인되지 않음) 항상 `--headed`로 실행하고, 창이 로그인을 요구하면 사용자가 로그인하게 한다.
 3. `snapshot`과 `download`는 같은 `.browser-profile`을 쓰므로 동시에 하나만 실행한다. 카카오톡 순회와는 동시에 해도 된다.
 
 ## 실행
@@ -43,4 +43,4 @@
 
 ## 클라우드 다운로드와의 관계
 
-`download`는 카카오톡 순회와 독립이다. 화면 없이 실행하며 기본은 바뀐 방만 확인한다(`--full`은 사용자가 전체 점검을 요청할 때만). 사용법은 README에 있다.
+`download`는 카카오톡 순회와 독립이다. `--headed`로 실행하며 기본은 바뀐 방만 확인한다(`--full`은 사용자가 전체 점검을 요청할 때만). 사용법은 README에 있다.

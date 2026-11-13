@@ -74,13 +74,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cloud_path(args) -> Path:
-    return args.cloud or args.archive / "cloud_snapshot.json"
+    return args.cloud or args.archive / "cloud_snapshot.json"  # run·process의 --cloud
 
 
 def _snapshot(args) -> int:
     from .cloud import collect_snapshot  # Playwright는 이 명령에서만 불러온다
 
-    out = args.out or _cloud_path(args)
+    out = args.out or args.archive / "cloud_snapshot.json"
     snapshot = asyncio.run(collect_snapshot(args.profile, out, args.limit, headed=args.headed))
     print(f"저장: {out} (방 {len(snapshot['rooms'])}개, 전체 수집 {'예' if snapshot['complete'] else '아니오(시험용)'})")
     return EXIT_OK
