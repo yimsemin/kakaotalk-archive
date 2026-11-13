@@ -51,6 +51,18 @@ def covered_through(state: dict) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def record_failures(archive: Path, failed: list[str], saved_titles: set[str]) -> list[str]:
+    """내보내기에 실패한 방 이름을 walk_state.json의 failed에 쌓고, 이번에 저장된 방은 뺀다. 남은 목록을 돌려준다."""
+    state = load_state(archive)
+    if not failed and "failed" not in state:
+        return []
+    remaining = sorted((set(state.get("failed", [])) | set(failed)) - saved_titles)
+    state["failed"] = remaining
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / "walk_state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    return remaining
+
+
 def record_pass(archive: Path, state: dict, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
     """순회가 끝나면 기준 시각을 갱신한다. 갱신했으면 True.
     목록 끝까지 갔거나 멈춤 규칙으로 끝난 순회만 인정한다. 기간 지정 순회는 지난 기준 시각보다 깊이 내려갔을 때만 인정한다

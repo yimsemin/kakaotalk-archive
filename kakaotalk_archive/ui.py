@@ -86,6 +86,9 @@ def ensure_all_tab(main) -> None:
     time.sleep(0.5)
     _click(main, 32, 117)  # 왼쪽 칼럼의 채팅 아이콘(이미 채팅 탭이어도 무해)
     img = main.capture_as_image()
+    if _dark_fraction(img, (354, 95, 370, 111)) > 0.03:  # 검색어가 입력된 검색창(필터 줄이 사라진 상태): 오른쪽 X로 닫는다
+        _click(main, 362, 103)
+        img = main.capture_as_image()
     if _dark_fraction(img, (100, 137, 132, 165)) > 0.5 and _dark_fraction(img, (100, 82, 132, 108)) < 0.3:
         _click(main, 362, 103)  # 검색창이 열려 있으면 레이아웃이 아래로 밀려 좌표가 어긋난다: 오른쪽의 X로 닫는다
         img = main.capture_as_image()
@@ -137,6 +140,7 @@ def _export(room, target: Path) -> tuple[bool, bool]:
     dialog = _wait(lambda: next(iter(Desktop(backend="win32").windows(title="다른 이름으로 저장")), None), 4.0)
     if dialog is None:
         return False, False
+    time.sleep(0.8)  # 대화상자 입력칸이 준비되기 전에 치면 첫 글자가 빠져 경로 오류가 난다
     keyboard.send_keys("^a")
     keyboard.send_keys(str(target.resolve()), pause=0.02, with_spaces=True)
     keyboard.send_keys("{ENTER}")
@@ -176,6 +180,10 @@ def _export_selected(main, target: Path) -> tuple[bool, str]:
         _recover(main)
         return False, ""
     title = room.window_text()
+    return _save_and_close(main, room, target), title
+
+
+def _save_and_close(main, room, target: Path) -> bool:
     ok, seen = _export(room, target)
     if not ok and not seen:
         ok, seen = _export(room, target)  # 저장 대화상자가 안 뜬 경우에만 한 번 더
@@ -183,7 +191,33 @@ def _export_selected(main, target: Path) -> tuple[bool, str]:
         _recover(main)
     _close(room)
     _focus_list(main)
-    return ok, title
+    return ok
+
+
+def _open_matching(main, title: str, max_results: int = 8):
+    """검색 결과를 위에서부터 열어 보며 방 제목이 title과 정확히 같은 방을 찾아 연 채로 돌려준다. 없으면 None.
+    사람 이름으로 검색하면 그 사람이 든 여러 방이 나오므로 첫 결과를 믿지 않는다(다른 방은 읽음 처리만 되고 저장하지 않는다)."""
+    previous = None
+    for _ in range(max_results):
+        img = main.capture_as_image()
+        band = _selected_band(img)
+        if band is None:
+            return None
+        fp = hashlib.md5(img.crop((66, band[0], img.size[0] - 5, band[1] + 1)).tobytes()).hexdigest()
+        if fp == previous:  # 선택이 더 내려가지 않는다: 결과의 끝
+            return None
+        previous = fp
+        room = _open_selected(main) or _open_selected(main)
+        if room is None:
+            _recover(main)
+            return None
+        if room.window_text() == title:
+            return room
+        _close(room)
+        _focus_list(main)
+        keyboard.send_keys("{DOWN}")
+        time.sleep(0.4)
+    return None
 
 
 def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_seconds: float | None = None,
@@ -325,4 +359,55 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
             _set_filter(main, "all")
         except UiError:
             pass
+    return result
+
+
+@dataclass
+class RetryResult:
+    exported: list[Path] = field(default_factory=list)
+    not_found: list[str] = field(default_factory=list)  # 검색 결과가 없거나 다른 방이 열린 방
+    failed: list[str] = field(default_factory=list)  # 열었지만 저장하지 못한 방
+    aborted: str = ""
+
+
+def _escape_keys(text: str) -> str:
+    return "".join("{" + c + "}" if c in "{}()+^%~" else c for c in text)
+
+
+def retry_and_export(inbox: Path, titles: list[str], log=print) -> RetryResult:
+    """방 이름을 검색창에 입력하고 결과 중 제목이 정확히 같은 방을 열어 내보낸다(방을 하나씩 다시 찾는 용도).
+    그런 방이 없으면 저장하지 않고 '못 찾음'으로 남긴다. 사용자가 읽기를 승인했을 때만 호출한다."""
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    inbox.mkdir(parents=True, exist_ok=True)
+    main = _main_window()
+    result = RetryResult()
+    failures = 0
+    for i, title in enumerate(titles, 1):
+        ensure_all_tab(main)  # 열려 있는 검색창도 닫는다
+        _click(main, 281, 55)  # 검색 아이콘(오른쪽 위 모서리 기준 고정 오프셋)
+        keyboard.send_keys(_escape_keys(title), with_spaces=True, pause=0.05)
+        time.sleep(1.5)
+        if _selected_band(main.capture_as_image()) is None:
+            result.not_found.append(title)
+            continue
+        room = _open_matching(main, title)
+        if room is None:
+            result.not_found.append(title)
+            continue
+        target = inbox / f"retry_{i:05d}.txt"
+        if _save_and_close(main, room, target):
+            failures = 0
+            result.exported.append(target)
+        else:
+            failures += 1
+            result.failed.append(title)
+            if failures >= FAILURE_LIMIT:
+                result.aborted = f"방 열기·저장이 연속 {FAILURE_LIMIT}번 실패해 중단"
+                break
+        if i % 10 == 0:
+            log(f"  재시도 {i}/{len(titles)}")
+    try:
+        ensure_all_tab(main)
+    except UiError:
+        pass
     return result

@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--full", action="store_true", help="전체 백업: 지난 기준 시각과 상관없이 목록 끝까지 모든 방을 처리한다")
     run.add_argument("--since", help="이 날짜(YYYY-MM-DD)까지만 내려간다. 마지막 메시지가 그보다 오래된 방이 연달아 나오면 멈춘다")
     run.add_argument("--read-unread", action="store_true", help="일반 순회 뒤, 안읽음 탭을 위에서부터 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
+    run.add_argument("--retry-failed", action="store_true", help="순회하지 않고 walk_state.json의 failed에 있는 방을 이름으로 검색해 다시 내보낸다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
@@ -102,17 +103,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if stats.failed or stats.rate_limited else 0
 
     walk = None
+    unread = None
+    retry = None
     exit_code = 0
     if args.cmd == "run":
         want_unread = args.read_unread or args.only_unread
         print(NOTICE)
-        if want_unread:
+        if want_unread or args.retry_failed:
             print(NOTICE_UNREAD)
         if not args.yes and input("진행하려면 y를 입력: ").strip().lower() != "y":
             print("취소했습니다.")
             return 1
-        from .ui import UiError, read_unread_and_export, walk_and_export  # Windows 전용 의존성은 순회할 때만 불러온다
-        from .walk_policy import StopRule, covered_through, decide_stop_before, load_state, record_pass
+        from .ui import UiError, read_unread_and_export, retry_and_export, walk_and_export  # Windows 전용 의존성은 순회할 때만 불러온다
+        from .walk_policy import StopRule, covered_through, decide_stop_before, load_state, record_failures, record_pass
 
         since = datetime.fromisoformat(args.since) if args.since else None
         started_at = datetime.now().replace(microsecond=0)
@@ -120,7 +123,17 @@ def main(argv: list[str] | None = None) -> int:
         stop_before = decide_stop_before(args.full, since, covered_through(state))
         seconds = args.max_minutes * 60 if args.max_minutes else None
         try:
-            if not args.only_unread:
+            if args.retry_failed:
+                todo = [t for t in state.get("failed", []) if not t.startswith(("행 ", "(")) ]
+                print(f"실패한 방 {len(todo)}개를 이름으로 검색해 다시 내보냅니다.")
+                retry = retry_and_export(args.archive / "_inbox", todo)
+                print(f"재시도: 내보냄 {len(retry.exported)}, 못 찾음 {len(retry.not_found)}, 저장 실패 {len(retry.failed)}"
+                      f"{', 중단: ' + retry.aborted if retry.aborted else ''}")
+                if retry.not_found:
+                    print("못 찾음(검색 결과가 없거나 다른 방):", ", ".join(retry.not_found))
+                if retry.aborted:
+                    exit_code = 2
+            if not args.only_unread and not args.retry_failed:
                 if stop_before is None:
                     print("목록 끝까지 처리합니다(전체 백업 또는 첫 순회).")
                 else:
@@ -151,9 +164,15 @@ def main(argv: list[str] | None = None) -> int:
 
     report = process_inbox(args.archive, args.cloud, policy)
     print(report.markdown())
+    if walk is not None or unread is not None or retry is not None:
+        from .walk_policy import record_failures
+
+        failed = (walk.export_failures if walk else []) + (unread.export_failures if unread else []) +             (retry.not_found + retry.failed if retry else [])
+        saved_titles = {t for _, t, *_ in report.saved} | {t for t, _ in report.local}
+        remaining = record_failures(args.archive, failed, saved_titles)
+        if remaining:
+            print(f"내보내기 실패(누적 {len(remaining)}개, archive/walk_state.json의 failed):", ", ".join(remaining))
     if walk is not None:
-        if walk.export_failures:
-            print("내보내기 실패:", ", ".join(walk.export_failures))
         if not walk.exported and not walk.stopped_by_rule and not exit_code:
             return 3  # 거의 아무것도 처리하지 못했다
     return exit_code

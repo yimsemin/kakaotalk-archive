@@ -48,7 +48,12 @@ def run(tmp_path, monkeypatch):
         calls["unread"].append(True)
         return behavior["unread"]
 
+    def retry_and_export(inbox, titles, log=print):
+        calls["retry"] = titles
+        return types.SimpleNamespace(exported=[], not_found=["B"], failed=[], aborted="")
+
     fake.UiError, fake.walk_and_export, fake.read_unread_and_export = UiError, walk_and_export, read_unread_and_export
+    fake.retry_and_export = retry_and_export
     monkeypatch.setitem(sys.modules, "kakaotalk_archive.ui", fake)
     snap = tmp_path / "snap.json"
     snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
@@ -116,3 +121,13 @@ def test_unread_flows(run, capsys):
 
     behavior["unread"] = FakeUnread(emptied=False, aborted="연속 실패")
     assert go("--only-unread") == 2
+
+
+def test_retry_failed_searches_only_recorded_names_and_keeps_unfound_ones(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(export_failures=["A", "B", "행 7"])
+    go()
+    assert state(archive)["failed"] == ["A", "B", "행 7"]
+    assert go("--retry-failed") == 0
+    assert calls["retry"] == ["A", "B"] and len(calls["walk"]) == 1  # 순회는 하지 않고, 이름 없는 항목은 검색하지 않는다
+    assert state(archive)["failed"] == ["A", "B", "행 7"]
