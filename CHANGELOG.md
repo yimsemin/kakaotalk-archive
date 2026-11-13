@@ -11,11 +11,16 @@
 - 방 목록 `archive/index.md`: 방별 마지막·처음 메시지 날짜, 메시지·첨부 수, 폴더를 마지막 날짜순으로 모아 AI가 먼저 읽게 한다(`process`가 새로 만든다).
 - 조사 결과(`docs/findings.md`), 계획(`docs/plan.md`), 순회 실행 절차(`docs/runbook.md`), 화면 진단 스크립트(`scripts/`), 테스트.
 
+- 설정 예시(`config.example.toml`)와 설정 검증(알 수 없는 키·잘못된 값은 오류로 중단), GitHub Actions 테스트(Windows).
+
 ### Changed
+- `run`·`process`의 `--cloud`와 `snapshot --out`은 기본으로 `<archive>/cloud_snapshot.json`을 쓴다.
+- 구조 정리: CLI·파이프라인·순회·다운로드를 단계별 함수로 나누고 설정·보고서·JSON 쓰기·이전 버전 정리(`legacy`)를 별도 모듈로 분리, `snapshot`과 `download`가 톡클라우드 세션·목록 조회 코드를 공유, 테스트를 모듈별로 나눔.
 - 클라우드 방과 맞지 않는 방이 메시지 본문 없이 입퇴장 기록뿐이거나 비어 있으면 저장하지 않고 보고서에 "내용 없어 저장 안 함"으로 올린다.
 - `verify`의 "내보내기에만 있는 파일" 항목에 백업 뒤에도 남으면 보관 기간 만료라는 안내를 붙인다.
 
 ### Fixed
+- 상태 파일(`state.json`·`walk_state.json`)을 쓰는 도중 멈추면 깨질 수 있던 문제(임시 파일에 쓴 뒤 교체)와 `walk_state.json`의 한글이 `\uXXXX`로 저장되던 문제.
 - 입퇴장 줄이 같은 서로 다른 방이 같은 PC ID로 판정되어 한쪽이 저장되지 않던 문제(PC ID를 보낸 사람이 있는 메시지로 만들고, 이전 ID 폴더는 다시 내보낼 때 새 ID로 옮김).
 - 저장 대화상자가 뜬 직후 경로를 입력해 첫 글자가 빠지던 문제(대기 추가), 검색어가 입력된 검색창을 닫지 못하던 문제.
 

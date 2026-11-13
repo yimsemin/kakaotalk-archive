@@ -9,14 +9,14 @@
 
 ## 실행과 검증
 
-Python은 `uv`로 프로젝트 `.venv`만 쓴다(`uv sync`). 아카이브·브라우저 프로필·로그는 프로젝트 폴더 안의 gitignore 경로에 둔다(`archive/`, `.browser-profile/`, `logs/`, `config.local.*`). 코드는 `kakaotalk_archive/`(파서·병합·매칭·저장·UI 순회·CLI), 테스트는 `tests/`(`uv run pytest`), `scripts/`는 카카오톡 화면 진단 스크립트(창 정보, UI 덤프)다. 린트는 아직 없다.
+Python은 `uv`로 프로젝트 `.venv`만 쓴다(`uv sync`). 아카이브·브라우저 프로필·로그는 프로젝트 폴더 안의 gitignore 경로에 둔다(`archive/`, `.browser-profile/`, `logs/`, `config.local.*`). 코드는 `kakaotalk_archive/`에 있다: `cli`(명령), `ui`(카카오톡 순회, Windows 전용), `walk_policy`(순회 멈춤 규칙), `cloud`·`download`(톡클라우드 세션·첨부 받기), `pipeline`(받은 내보내기 매칭·저장), `parser`·`matcher`·`store`·`naming`·`index`·`report`(형식·매칭·저장·이름·방 목록·보고서), `verify`(검증), `config`(설정), `jsonio`(원자적 파일 쓰기), `legacy`(이전 버전 archive 정리, 모두 현재 형식이 되면 지운다). 테스트는 `tests/`(`uv run pytest`, 모듈별 파일), `scripts/`는 카카오톡 화면 진단 스크립트(창 정보, UI 덤프)다. 린트는 아직 없다.
 
 카카오톡 PC 자동화 규칙(시험으로 확인한 것, 자세한 내용은 [docs/findings.md](docs/findings.md)):
 
 - 입력은 검색창과 저장 대화상자에만 한다. 대화방 입력창에는 입력하지 않는다.
 - 방을 열면 읽음 처리되어 상대에게 읽음으로 보일 수 있다. 안읽음 방은 기본으로 열지 않는다. 시험·순회 전에 '전체' 탭인지, 열려는 행에 안읽음 배지가 없는지 확인한다.
 - 좌표는 창 모서리 기준 고정 오프셋을 쓰고, 메뉴 클릭 대신 단축키(Ctrl+S)를 쓴다(근처에 '모두 삭제'·'나가기'가 있다).
-- 시험 방 정보와 사용자 설정(`[backup]`·`[match]`·`[walk]`)은 `config.local.toml`(git 제외)에 둔다.
+- 시험 방 정보와 사용자 설정(`[backup]`·`[match]`·`[walk]`)은 `config.local.toml`(git 제외)에 둔다. 예시는 `config.example.toml`.
 - 카카오톡 순회(`run`)는 사용자가 승인한 뒤 [docs/runbook.md](docs/runbook.md)의 절차대로 한다. 남은 일은 [docs/plan.md](docs/plan.md)의 "남은 단계"다.
 
 <!-- ysm-baseline:start -->
