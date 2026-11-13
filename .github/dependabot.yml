@@ -1,4 +1,4 @@
-# ysm-skills 표준(baseline/dependabot.yml) 중 이 프로젝트의 매니페스트(pyproject.toml + uv.lock)에 해당하는 uv 항목만 둔다.
+# ysm-skills 표준(baseline/dependabot.yml) 중 이 프로젝트에 해당하는 항목만 둔다: 매니페스트(pyproject.toml + uv.lock)용 uv, 워크플로(.github/workflows)용 github-actions.
 version: 2
 updates:
   - package-ecosystem: uv
@@ -11,6 +11,20 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
+      include: scope
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
       include: scope
     groups:
       minor-and-patch:

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 
+from .naming import PC_PREFIX
+
 # 날짜 구분선은 요일까지 포함한 형식만 인식한다(구분선을 흉내 낸 본문 줄 방지).
 SEPARATOR = re.compile(r"^-{15} (\d{4})년 (\d{1,2})월 (\d{1,2})일 [월화수목금토일]요일 -{15}$")
 HEADER = re.compile(r"^\[(.*?)\] \[((?:오전|오후) \d{1,2}:\d{2})\](?: (.*))?$")
@@ -50,6 +52,11 @@ class Export:
         return sum(len(d.messages) for d in self.days.values())
 
     @property
+    def has_body(self) -> bool:
+        """보낸 사람이 있는 메시지가 하나라도 있는가(입퇴장 같은 시스템 줄만 있으면 False)."""
+        return any(m.sender is not None for d in self.days.values() for m in d.messages)
+
+    @property
     def attachment_names(self) -> set[str]:
         names = set()
         for day in self.days.values():
@@ -58,14 +65,29 @@ class Export:
                     names.add(hit.group(1))
         return names
 
+    @staticmethod
+    def _pc_id(iso: str, messages: list[Message]) -> str:
+        basis = "\n".join([iso, *(repr(m.key) for m in messages[:3])])
+        return PC_PREFIX + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+
     @property
     def local_id(self) -> str | None:
-        """클라우드 ID가 없는 방의 고정 ID. 가장 오래된 날의 앞쪽 메시지로 만들고 방 이름은 쓰지 않는다(이름이 바뀌어도 유지)."""
+        """클라우드 ID가 없는 방의 고정 ID. 보낸 사람이 있는 메시지가 처음 나오는 날의 앞쪽 메시지로 만들고
+        방 이름은 쓰지 않는다(이름이 바뀌어도 유지). 입퇴장 줄은 방마다 같을 수 있어 뺀다.
+        메시지 본문이 하나도 없으면 입퇴장 줄까지 포함한 `id_with_system_lines`와 같다."""
+        for iso, day in self.days.items():
+            body = [m for m in day.messages if m.sender is not None]
+            if body:
+                return self._pc_id(iso, body)
+        return self.id_with_system_lines
+
+    @property
+    def id_with_system_lines(self) -> str | None:
+        """가장 오래된 날의 앞쪽 3개 줄(입퇴장 줄 포함)로 만든 ID. 본문이 없는 방의 ID이자 이전 산식의 ID(legacy.py가 옛 폴더를 옮길 때 쓴다)."""
         if not self.days:
             return None
         iso, day = next(iter(self.days.items()))
-        basis = "\n".join([iso, *(repr(m.key) for m in day.messages[:3])])
-        return "pc-" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+        return self._pc_id(iso, day.messages)
 
     @property
     def date_range(self) -> tuple[str, str] | None:

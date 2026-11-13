@@ -1,6 +1,6 @@
 # kakaotalk-archive
 
-Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 폴더에 평문으로 백업하고, 백업을 검증하며, 승인한 톡클라우드 파일만 정리하는 비공식 도구입니다. 개발 중이며 현재 메시지 백업(Phase 1)과 톡클라우드 첨부·미디어 다운로드(Phase 2)가 있습니다. 사용법은 아래 "실행"을 봅니다. 계획은 [docs/plan.md](docs/plan.md), 확인한 사실은 [docs/findings.md](docs/findings.md), 카카오톡 순회 실행 절차는 [docs/runbook.md](docs/runbook.md)입니다.
+Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 폴더에 평문으로 백업하고, 백업을 검증하며, 승인한 톡클라우드 파일만 정리하는 비공식 도구입니다. 개발 중이며 현재 메시지 백업, 톡클라우드 첨부·미디어 다운로드, 백업 검증이 있습니다. 사용법은 아래 "실행"을 봅니다. 계획은 [docs/plan.md](docs/plan.md), 확인한 사실은 [docs/findings.md](docs/findings.md), 카카오톡 순회 실행 절차는 [docs/runbook.md](docs/runbook.md)입니다.
 
 
 ## 실행
@@ -13,15 +13,21 @@ uv run python -m kakaotalk_archive download            # 첨부·사진·동영�
 uv run python -m kakaotalk_archive download --full     # 전체 점검: 바뀌지 않은 방도 모든 항목을 다시 조회한다
 uv run python -m kakaotalk_archive verify            # 백업 검증: 방별 일치/의심/판정 불가를 archive/verify.md에 쓴다(읽기 전용. --hash는 받은 파일 해시를 다시 계산)
 uv run python -m kakaotalk_archive download --max-gb 5 --delay 1   # 1회 상한(5GB)과 요청 전 대기(1초). `--workers`로 동시 수(기본·최대 5)를 줄인다. 다시 실행하면 이어서 받는다
-uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json   # 지난번 이후 바뀐 방만(첫 실행은 끝까지)
-uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --full           # 전체 백업: 끝까지
-uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --since 2026-01-01   # 그 날짜까지만
-uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --only-unread     # 안읽은 방만 읽어 백업(읽음 처리됨)
-uv run python -m kakaotalk_archive process --cloud archive/cloud_snapshot.json  # 받아 둔 내보내기(archive/_inbox)만 저장
+uv run python -m kakaotalk_archive run                 # 지난번 이후 바뀐 방만(첫 실행은 끝까지)
+uv run python -m kakaotalk_archive run --full          # 전체 백업: 끝까지
+uv run python -m kakaotalk_archive run --since 2026-01-01   # 그 날짜까지만
+uv run python -m kakaotalk_archive run --only-unread   # 안읽은 방만 읽어 백업(읽음 처리됨)
+uv run python -m kakaotalk_archive process             # 받아 둔 내보내기(archive/_inbox)만 저장
 uv run pytest
 ```
 
-`run`은 카카오톡 PC '전체' 탭을 순회해 방을 내보낸 뒤 저장하고 `archive/report.md`를 씁니다. 방 폴더는 `archive/<방 ID>_<제목>/`(톡클라우드에 없는 방은 `pc-…` ID)이고 `messages/YYYY-MM.txt`, `files/`, `media/`, `manifest.json`, `attachments.json`이 들어 있습니다. 백업 범위는 PC에 저장된 대화입니다. 스냅샷 형식과 설정은 [docs/plan.md](docs/plan.md)에 있습니다.
+`run`은 카카오톡 PC '전체' 탭을 순회해 방을 내보낸 뒤 저장하고 `archive/report.md`와 방 목록 `archive/index.md`를 씁니다(AI가 자료를 찾을 때 이 목록부터 읽고 해당 방 폴더만 엽니다). 방 폴더는 `archive/<방 ID>_<제목>/`(톡클라우드에 없는 방은 `pc-…` ID)이고 `messages/YYYY-MM.txt`, `files/`, `media/`, `manifest.json`, `attachments.json`이 들어 있습니다. 백업 범위는 PC에 저장된 대화입니다.
+
+`run`과 `process`는 톡클라우드 스냅샷으로 `archive/cloud_snapshot.json`을 읽습니다(`snapshot`이 만들며 `--cloud`로 다른 파일을 지정). 스냅샷 형식은 [docs/plan.md](docs/plan.md)에 있습니다.
+
+## 설정
+
+설정은 선택입니다. [config.example.toml](config.example.toml)을 `config.local.toml`로 복사해 고칩니다(git에 올라가지 않음). 제외·허용할 방(`[backup]`), 이름이 같은 방의 대응(`[match]`), 맨 위에 고정한 방 수(`[walk]`)를 정하며, `[backup]`·`[walk]`의 알 수 없는 키나 잘못된 값은 오류로 알립니다(그 밖의 항목은 무시).
 
 ## 읽음 처리 안내
 

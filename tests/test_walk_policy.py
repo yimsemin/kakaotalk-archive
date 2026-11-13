@@ -88,3 +88,13 @@ def test_record_pass_updates_only_for_completed_and_deep_enough_passes(tmp_path)
     deep = datetime(2026, 11, 1)
     assert record_pass(tmp_path, state, later, completed=True, full=False, since=deep) is True
     assert covered_through(load_state(tmp_path)) == later
+
+
+def test_failure_streak_aborts_only_on_consecutive_failures():
+    from kakaotalk_archive.walk_policy import FAILURE_LIMIT, FailureStreak
+
+    streak = FailureStreak()
+    for _ in range(FAILURE_LIMIT - 1):
+        assert streak.update(False) == ""
+    assert streak.update(True) == ""  # 성공하면 처음부터 센다
+    assert [streak.update(False) for _ in range(FAILURE_LIMIT)][-1] != ""

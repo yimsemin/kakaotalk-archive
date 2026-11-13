@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import random
 import urllib.error
 import urllib.request
@@ -17,41 +16,17 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .cloud import API, BASE, JS_GET, PAGE_SIZE
+from .cloud import BASE, AuthError, fetch_chat_lists, list_items, open_session
+from .config import Policy
+from .jsonio import read_json, write_json
 from .matcher import BACKUP_TYPES, CloudRoom
 from .naming import attachment_name
 from .store import room_dir
 
-VERTICALS = {"FILE": "files", "MEDIA": "media"}
+VERTICALS = {"FILE": "files", "MEDIA": "media"}  # 톡클라우드 종류 → 방 폴더 안의 폴더 이름
 RETRY_WAITS = (2, 5, 15)  # 429·5xx·네트워크 오류 때 재시도 간격(초)
 MAX_WORKERS = 5
 CHUNK = 1 << 20  # 1MiB 단위로 디스크에 쓴다
-
-JS_ITEMS = """async ([api, vertical, chatId, joined, size, pauseMs, direction, known]) => {
-  const have = known ? new Set(known) : null;  // 최신순 조회에서 이미 받은 항목만 있는 페이지가 나오면 멈춘다
-  const out = []; let offset = null;
-  for (let page = 0; page < 5000; page++) {
-    if (page > 0) await new Promise(r => setTimeout(r, pauseMs));
-    const q = new URLSearchParams({verticalType: vertical, fetchCount: String(size), joined: String(joined), direction, chatId});
-    if (offset !== null) q.set('offset', offset);
-    const r = await fetch(api + '/v2/mediaFile/list?' + q, {credentials: 'include', headers: {Accept: 'application/json+javascript'}});
-    if (!r.ok) return {status: r.status, items: out};
-    const j = await r.json();
-    out.push(...j.items.map(i => ({id: String(i.id), createdAt: i.createdAt, originalFileName: i.originalFileName || null,
-      extension: i.extension || null, size: i.size, url: i.url, contentType: i.contentType, mimeType: i.mimeType || null})));
-    if (!j.hasMore || !j.items.length) return {status: 200, items: out};
-    if (have && !j.items.some(i => !have.has(String(i.id)))) return {status: 200, items: out};
-    const next = String(j.items[j.items.length - 1].drawerId);
-    if (next === offset) return {status: -1, items: out};
-    offset = next;
-  }
-  return {status: -2, items: out};
-}"""
-
-
-class AuthError(RuntimeError):
-    """401/403: 로그인이 풀렸다. 재시도하지 않고 멈춘다."""
-
 
 class RateLimited(RuntimeError):
     """429가 재시도 후에도 이어졌다. 서버 부담을 피하려고 이번 실행을 멈춘다(이어받기 가능)."""
@@ -121,6 +96,14 @@ class Stats:
     rooms_full: int = 0  # 전체 목록을 읽어 점검한 방×종류
     failed: list[str] = field(default_factory=list)  # "<방 ID> <종류> <항목 ID>: 사유"
 
+    def add(self, other: "Stats") -> None:
+        """방 하나의 결과를 합산한다(멈춘 이유·방 종류별 개수는 호출자가 직접 다룬다)."""
+        self.downloaded += other.downloaded
+        self.skipped += other.skipped
+        self.bytes += other.bytes
+        self.size_differs += other.size_differs
+        self.failed += other.failed
+
 
 def _retry_after(headers: dict) -> float | None:
     value = headers.get("retry-after")
@@ -170,15 +153,12 @@ async def fetch_with_retry(download, url: str, dest: Path, sleep=asyncio.sleep, 
 
 
 def load_index(directory: Path) -> dict:
-    path = directory / "attachments.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"files": {}, "media": {}}
+    index = read_json(directory / "attachments.json")
+    return {"files": index.get("files", {}), "media": index.get("media", {})}
 
 
 def save_index(directory: Path, index: dict) -> None:
-    path = directory / "attachments.json"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
-    tmp.replace(path)
+    write_json(directory / "attachments.json", index, indent=1)
 
 
 def pending(items: list[dict], index_part: dict, folder: Path) -> list[dict]:
@@ -260,15 +240,11 @@ def sync_decision(previous: dict | None, now: dict, full: bool) -> str:
 
 
 def load_sync(root: Path) -> dict:
-    path = root / "sync_state.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return read_json(root / "sync_state.json")
 
 
 def save_sync(root: Path, state: dict) -> None:
-    path = root / "sync_state.json"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=1), encoding="utf-8", newline="\n")
-    tmp.replace(path)
+    write_json(root / "sync_state.json", state, indent=1)
 
 
 def _stream(url: str, dest: Path, cookie: str, user_agent: str) -> Fetched:
@@ -288,95 +264,64 @@ def _stream(url: str, dest: Path, cookie: str, user_agent: str) -> Fetched:
         return Fetched(exc.code, {k.lower(): v for k, v in exc.headers.items()})
 
 
-async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy, limit_rooms: int | None,
+def _select_targets(lists: dict[str, dict], rooms_filter: set[str] | None, policy: Policy, limit_rooms: int | None) -> list[tuple[str, dict]]:
+    """받을 (종류, 방) 목록. 백업 대상 종류·지정한 방·설정에 맞는 방만 남긴다."""
+    targets = [(kind, r) for kind, body in lists.items() for r in body["items"]
+               if r.get("chatType") in BACKUP_TYPES and (not rooms_filter or r["hashedChatId"] in rooms_filter)
+               and policy.includes(r["hashedChatId"])]
+    return targets[:limit_rooms] if limit_rooms else targets
+
+
+async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy: Policy, limit_rooms: int | None,
                        dry_run: bool, headed: bool, log=print, delay: float = 0.5, max_items: int = 0, max_gb: float = 0,
                        workers: int = MAX_WORKERS, full: bool = False) -> Stats:
-    from playwright.async_api import async_playwright
-
     for stale in root.glob("*/*/*.part"):  # 이전 실행이 비정상 종료하며 남긴 받다 만 파일
         stale.unlink(missing_ok=True)
     total = Stats()
     pacer = Pacer(delay)
     budget = Budget(max_items, int(max_gb * 1e9))
-    async with async_playwright() as p:
-        ctx = await p.chromium.launch_persistent_context(str(profile), channel="chrome", headless=not headed)
-        try:
-            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            await page.goto(f"{BASE}/file")
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + (300 if headed else 15)
-            while True:
-                try:
-                    if page.url.startswith(BASE) and (await page.evaluate(JS_GET, f"{API}/user/info"))["status"] == 200:
-                        break
-                except Exception:
-                    pass
-                if loop.time() > deadline:
-                    raise AuthError("톡클라우드에 로그인되어 있지 않습니다. `snapshot --headed`로 로그인한 뒤 다시 실행하세요")
-                await asyncio.sleep(2)
+    async with open_session(profile, headed, log) as (ctx, page):
+        targets = _select_targets(await fetch_chat_lists(page), rooms_filter, policy, limit_rooms)
+        log(f"대상 {len(targets)}개 (방×종류), 동시 {min(workers, MAX_WORKERS)}개{' — 시험(받지 않음)' if dry_run else ''}")
+        user_agent = await page.evaluate("navigator.userAgent")
 
-            lists = {}
-            for kind in VERTICALS:
-                res = await page.evaluate(JS_GET, f"{API}/chat/list?verticalType={kind}")
-                if res["status"] != 200:
-                    raise RuntimeError(f"방 목록({kind}) 조회 실패: HTTP {res['status']}")
-                lists[kind] = res["body"]["items"]
-            targets = []
-            for kind, rooms in lists.items():
-                for r in rooms:
-                    if (r.get("chatType") in BACKUP_TYPES and (not rooms_filter or r["hashedChatId"] in rooms_filter)
-                            and policy.includes(r["hashedChatId"])):
-                        targets.append((kind, r))
-            if limit_rooms:
-                targets = targets[:limit_rooms]
-            log(f"대상 {len(targets)}개 (방×종류), 동시 {min(workers, MAX_WORKERS)}개{' — 시험(받지 않음)' if dry_run else ''}")
+        async def download(url: str, dest: Path) -> Fetched:
+            cookies = await ctx.cookies(url)  # 요청마다 현재 세션의 쿠키를 읽는다(메모리에서만 사용)
+            cookie = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
+            return await asyncio.to_thread(_stream, url, dest, cookie, user_agent)
 
-            user_agent = await page.evaluate("navigator.userAgent")
-
-            async def download(url: str, dest: Path) -> Fetched:
-                cookies = await ctx.cookies(url)  # 요청마다 현재 세션의 쿠키를 읽는다(메모리에서만 사용)
-                cookie = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-                return await asyncio.to_thread(_stream, url, dest, cookie, user_agent)
-
-            sync = load_sync(root)
-            for n, (kind, r) in enumerate(targets, 1):
-                rid = r["hashedChatId"]
-                now = {"count": int(r["count"]), "size": int(r["size"])}
-                mode = sync_decision(sync.get(kind, {}).get(rid), now, full)
-                if mode == "skip":
-                    total.rooms_unchanged += 1
-                    continue
-                room = CloudRoom(rid, r["title"], r["chatType"], frozenset())
-                known = list(load_index(room_dir(root, room)).get(VERTICALS[kind], {})) if mode == "quick" else None
-                total.rooms_quick += mode == "quick"
-                total.rooms_full += mode == "full"
-                await pacer.wait()
-                res = await page.evaluate(JS_ITEMS, [API, kind, r["chatId"], r.get("joined") is not False, PAGE_SIZE,
-                                                     int(delay * 1000), "DESC" if mode == "quick" else "ASC", known])
-                if res["status"] != 200:
-                    total.failed.append(f"{rid} {kind}: 목록 조회 HTTP {res['status']}")
-                    continue
-                s = Stats()
-                stop = False
-                try:
-                    await download_room(download, root, room, kind, res["items"], log, dry_run, pacer, budget, stats=s, workers=workers)
-                except BudgetReached:
-                    total.stopped, stop = "이번 실행의 상한(--max-items/--max-gb)에 도달해 멈춤. 다시 실행하면 이어서 받습니다", True
-                except RateLimited as exc:
-                    total.stopped, total.rate_limited, stop = str(exc), True, True
-                total.downloaded += s.downloaded
-                total.skipped += s.skipped
-                total.bytes += s.bytes
-                total.size_differs += s.size_differs
-                total.failed += s.failed
-                if n % 10 == 0 or s.downloaded:
-                    log(f"  [{n}/{len(targets)}] {kind} 새로 {s.downloaded}, 건너뜀 {s.skipped}, 실패 {len(s.failed)} "
-                        f"(누계 {total.downloaded}개, {total.bytes / 1e9:.2f} GB)")
-                if not stop and not s.failed and not dry_run:  # 끝까지 잘 받은 방만 '확인함'으로 기록한다
-                    sync.setdefault(kind, {})[rid] = now
-                    save_sync(root, sync)
-                if stop:
-                    break
-        finally:
-            await ctx.close()
+        sync = load_sync(root)
+        for n, (kind, r) in enumerate(targets, 1):
+            rid = r["hashedChatId"]
+            now = {"count": int(r["count"]), "size": int(r["size"])}
+            mode = sync_decision(sync.get(kind, {}).get(rid), now, full)
+            if mode == "skip":
+                total.rooms_unchanged += 1
+                continue
+            room = CloudRoom(rid, r["title"], r["chatType"], frozenset())
+            known = list(load_index(room_dir(root, room))[VERTICALS[kind]]) if mode == "quick" else None
+            total.rooms_quick += mode == "quick"
+            total.rooms_full += mode == "full"
+            await pacer.wait()
+            res = await list_items(page, kind, r, int(delay * 1000), "DESC" if mode == "quick" else "ASC", known)
+            if res["status"] != 200:
+                total.failed.append(f"{rid} {kind}: 목록 조회 HTTP {res['status']}")
+                continue
+            s = Stats()
+            stop = False
+            try:
+                await download_room(download, root, room, kind, res["items"], log, dry_run, pacer, budget, stats=s, workers=workers)
+            except BudgetReached:
+                total.stopped, stop = "이번 실행의 상한(--max-items/--max-gb)에 도달해 멈춤. 다시 실행하면 이어서 받습니다", True
+            except RateLimited as exc:
+                total.stopped, total.rate_limited, stop = str(exc), True, True
+            total.add(s)
+            if n % 10 == 0 or s.downloaded:
+                log(f"  [{n}/{len(targets)}] {kind} 새로 {s.downloaded}, 건너뜀 {s.skipped}, 실패 {len(s.failed)} "
+                    f"(누계 {total.downloaded}개, {total.bytes / 1e9:.2f} GB)")
+            if not stop and not s.failed and not dry_run:  # 끝까지 잘 받은 방만 '확인함'으로 기록한다
+                sync.setdefault(kind, {})[rid] = now
+                save_sync(root, sync)
+            if stop:
+                break
     return total

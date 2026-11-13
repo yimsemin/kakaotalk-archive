@@ -48,7 +48,12 @@ def run(tmp_path, monkeypatch):
         calls["unread"].append(True)
         return behavior["unread"]
 
+    def retry_and_export(inbox, titles, log=print):
+        calls["retry"] = titles
+        return types.SimpleNamespace(exported=[], not_found=["B"], failed=[], aborted="")
+
     fake.UiError, fake.walk_and_export, fake.read_unread_and_export = UiError, walk_and_export, read_unread_and_export
+    fake.retry_and_export = retry_and_export
     monkeypatch.setitem(sys.modules, "kakaotalk_archive.ui", fake)
     snap = tmp_path / "snap.json"
     snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
@@ -85,15 +90,6 @@ def test_full_ignores_covered_time_and_since_overrides_it(run):
     assert calls["walk"][2].stop_before == datetime(2026, 1, 1)
 
 
-def test_shallow_since_does_not_advance_the_covered_time(run):
-    go, calls, behavior, archive = run
-    go()
-    before = state(archive)["coveredThrough"]
-    future = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")  # 기준 시각보다 얕은 기간 지정
-    go("--since", future)
-    assert state(archive)["coveredThrough"] == before
-
-
 def test_incomplete_or_aborted_pass_is_not_recorded_and_exits_with_error(run):
     go, calls, behavior, archive = run
     behavior["walk"] = FakeWalk(finished=False, aborted="연속 실패")
@@ -116,3 +112,33 @@ def test_unread_flows(run, capsys):
 
     behavior["unread"] = FakeUnread(emptied=False, aborted="연속 실패")
     assert go("--only-unread") == 2
+
+
+def test_retry_failed_searches_only_recorded_names_and_keeps_unfound_ones(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(export_failures=["A", "B", "행 7"])
+    go()
+    assert state(archive)["failed"] == ["A", "B", "행 7"]
+    assert go("--retry-failed") == 0
+    assert calls["retry"] == ["A", "B"] and len(calls["walk"]) == 1  # 순회는 하지 않고, 이름 없는 항목은 검색하지 않는다
+    assert state(archive)["failed"] == ["A", "B", "행 7"]
+
+
+def test_default_cloud_path_is_inside_the_archive_and_bad_config_stops_with_a_message(tmp_path, capsys):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "cloud_snapshot.json").write_text(json.dumps({"rooms": []}), encoding="utf-8")
+    cfg = tmp_path / "config.toml"
+    assert cli.main(["--archive", str(archive), "--config", str(cfg), "process"]) == 0  # --cloud 없이 archive 안의 스냅샷을 쓴다
+    assert (archive / "report.md").exists()
+
+    cfg.write_text("[backup]\nmod = 'all'\n", encoding="utf-8")
+    assert cli.main(["--archive", str(archive), "--config", str(cfg), "process"]) == 2
+    assert "알 수 없는 키" in capsys.readouterr().err
+
+
+def test_verify_writes_report_and_succeeds_on_an_empty_archive(tmp_path):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    assert cli.main(["--archive", str(archive), "verify"]) == 0
+    assert "검증 보고서" in (archive / "verify.md").read_text(encoding="utf-8")

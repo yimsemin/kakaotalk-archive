@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / run(순회+저장) / process(받아 둔 내보내기만 저장)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증)."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,14 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .pipeline import load_policy, process_inbox
+from .cloud import CloudError
+from .config import ConfigError, Policy, load_policy
+from .pipeline import process_inbox
+
+EXIT_OK = 0
+EXIT_PROBLEM = 1  # 취소, 검증에서 의심 항목, 다운로드 실패·요청 제한
+EXIT_STOPPED = 2  # 로그인·화면·설정 문제나 연속 실패로 중단
+EXIT_NOTHING_DONE = 3  # 순회했지만 거의 아무것도 내보내지 못함
 
 NOTICE = """\
 실행 전 확인
@@ -25,23 +32,26 @@ NOTICE_UNREAD = """\
 - 최대한 가만히 두세요. 안읽음이 모두 없어질 때까지 (새 대화가 오면 다시 위에서부터) 반복하므로 오래 걸릴 수 있습니다.
 """
 
+CLOUD_HELP = "톡클라우드 스냅샷 JSON (기본 <archive>/cloud_snapshot.json)"
 
-def main(argv: list[str] | None = None) -> int:
+
+def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kakaotalk_archive")
     ap.add_argument("--archive", type=Path, default=Path("archive"), help="백업 폴더 (기본 archive)")
     ap.add_argument("--config", type=Path, default=Path("config.local.toml"))
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="목록을 순회해 내보낸 뒤 저장한다")
-    run.add_argument("--cloud", type=Path, required=True, help="톡클라우드 스냅샷 JSON")
+    run.add_argument("--cloud", type=Path, help=CLOUD_HELP)
     run.add_argument("--limit", type=int, help="처리할 최대 행 수(시험용)")
     run.add_argument("--full", action="store_true", help="전체 백업: 지난 기준 시각과 상관없이 목록 끝까지 모든 방을 처리한다")
     run.add_argument("--since", help="이 날짜(YYYY-MM-DD)까지만 내려간다. 마지막 메시지가 그보다 오래된 방이 연달아 나오면 멈춘다")
     run.add_argument("--read-unread", action="store_true", help="일반 순회 뒤, 안읽음 탭을 위에서부터 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
+    run.add_argument("--retry-failed", action="store_true", help="순회하지 않고 walk_state.json의 failed에 있는 방을 이름으로 검색해 다시 내보낸다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
     snap = sub.add_parser("snapshot", help="톡클라우드에서 방 목록·첨부 파일명 스냅샷을 모은다")
-    snap.add_argument("--out", type=Path, default=Path("archive/cloud_snapshot.json"))
+    snap.add_argument("--out", type=Path, help="저장 위치 (기본 <archive>/cloud_snapshot.json)")
     snap.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     snap.add_argument("--limit", type=int, help="파일명을 모을 최대 방 수(시험용)")
     snap.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
@@ -58,105 +68,171 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
     ver = sub.add_parser("verify", help="백업을 검증해 일치/의심/판정 불가를 보고한다(읽기 전용)")
     ver.add_argument("--hash", action="store_true", help="받은 파일의 SHA-256을 다시 계산한다(오래 걸림)")
-    proc =sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
-    proc.add_argument("--cloud", type=Path, required=True)
-    args = ap.parse_args(argv)
+    proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
+    proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
+    return ap
+
+
+def _cloud_path(args) -> Path:
+    return args.cloud or args.archive / "cloud_snapshot.json"
+
+
+def _snapshot(args) -> int:
+    from .cloud import collect_snapshot  # Playwright는 이 명령에서만 불러온다
+
+    out = args.out or _cloud_path(args)
+    snapshot = asyncio.run(collect_snapshot(args.profile, out, args.limit, headed=args.headed))
+    print(f"저장: {out} (방 {len(snapshot['rooms'])}개, 전체 수집 {'예' if snapshot['complete'] else '아니오(시험용)'})")
+    return EXIT_OK
+
+
+def _verify(args) -> int:
+    from .jsonio import write_text
+    from .verify import markdown, verify_archive
+
+    report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
+    write_text(args.archive / "verify.md", report)
+    print(report)
+    return EXIT_PROBLEM if any(r.status == "의심" for r in results) else EXIT_OK
+
+
+def _download(args, policy: Policy) -> int:
+    from .download import run_download
+
+    stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
+                                     delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers, full=args.full))
+    print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
+    print(f"방×종류: 변경 없음 {stats.rooms_unchanged}, 새 항목만 확인 {stats.rooms_quick}, 전체 점검 {stats.rooms_full}")
+    if stats.stopped:
+        print("멈춤:", stats.stopped)
+    for line in stats.failed[:30]:
+        print("  실패:", line)
+    return EXIT_PROBLEM if stats.failed or stats.rate_limited else EXIT_OK
+
+
+def _retry(inbox: Path, state: dict):
+    from .ui import retry_and_export
+
+    todo = [t for t in state.get("failed", []) if not t.startswith(("행 ", "("))]
+    print(f"실패한 방 {len(todo)}개를 이름으로 검색해 다시 내보냅니다.")
+    retry = retry_and_export(inbox, todo)
+    print(f"재시도: 내보냄 {len(retry.exported)}, 못 찾음 {len(retry.not_found)}, 저장 실패 {len(retry.failed)}"
+          f"{', 중단: ' + retry.aborted if retry.aborted else ''}")
+    if retry.not_found:
+        print("못 찾음(검색 결과가 없거나 다른 방):", ", ".join(retry.not_found))
+    return retry
+
+
+def _walk(args, state: dict, policy: Policy, inbox: Path, seconds: float | None):
+    from .ui import walk_and_export
+    from .walk_policy import StopRule, covered_through, decide_stop_before, record_pass
+
+    since = datetime.fromisoformat(args.since) if args.since else None
+    started_at = datetime.now().replace(microsecond=0)
+    stop_before = decide_stop_before(args.full, since, covered_through(state))
+    if stop_before is None:
+        print("목록 끝까지 처리합니다(전체 백업 또는 첫 순회).")
+    else:
+        print(f"마지막 메시지가 {stop_before:%Y-%m-%d %H:%M} 이전인 방이 연달아 나오면 멈춥니다.")
+    walk = walk_and_export(inbox, args.limit, max_seconds=seconds, stop_rule=StopRule(stop_before, policy.pinned_rows))
+    reason = "목록 끝" if walk.finished else "기준 시각 이전의 방이 연달아 나옴" if walk.stopped_by_rule else \
+        walk.aborted or "제한(--limit/--max-minutes)"
+    print(f"순회: {walk.rows}행, 내보냄 {len(walk.exported)}, 안읽음 건너뜀 {walk.skipped_unread}, "
+          f"내보내기 실패 {len(walk.export_failures)}, 멈춘 이유: {reason}")
+    if record_pass(args.archive, state, started_at, walk.finished or walk.stopped_by_rule, args.full, since):
+        print(f"기준 시각을 {started_at:%Y-%m-%d %H:%M}로 갱신했습니다.")
+    if walk.skipped_unread:
+        print(f"안읽은 방 {walk.skipped_unread}개는 건너뛰었습니다. 읽어도 된다면 `run --only-unread`로 따로 읽을 수 있습니다.")
+    return walk
+
+
+def _read_unread(inbox: Path, seconds: float | None):
+    from .ui import read_unread_and_export
+
+    unread = read_unread_and_export(inbox, max_seconds=seconds)
+    print(f"안읽음: 내보냄 {len(unread.exported)}, 실패 {len(unread.export_failures)}, 반복 {unread.rounds}회, "
+          f"{'안읽음 탭이 비었습니다' if unread.emptied else '중단: ' + unread.aborted}")
+    return unread
+
+
+def _confirm(args) -> bool:
+    print(NOTICE)
+    if args.read_unread or args.only_unread or args.retry_failed:
+        print(NOTICE_UNREAD)
+    return args.yes or input("진행하려면 y를 입력: ").strip().lower() == "y"
+
+
+def _export_from_kakaotalk(args, policy: Policy):
+    """카카오톡을 조작해 _inbox로 내보낸다. (순회, 안읽음, 재시도 결과, 종료 코드)를 돌려준다."""
+    from .walk_policy import load_state
+
+    inbox, state = args.archive / "_inbox", load_state(args.archive)
+    seconds = args.max_minutes * 60 if args.max_minutes else None
+    walk = unread = retry = None
+    code = EXIT_OK
+    if args.retry_failed:
+        retry = _retry(inbox, state)
+        code = EXIT_STOPPED if retry.aborted else code
+    elif not args.only_unread:
+        walk = _walk(args, state, policy, inbox, seconds)
+        code = EXIT_STOPPED if walk.aborted else code
+    if args.read_unread or args.only_unread:
+        unread = _read_unread(inbox, seconds)
+        code = code if unread.emptied else EXIT_STOPPED
+    return walk, unread, retry, code
+
+
+def _save_inbox(args, policy: Policy, walk=None, unread=None, retry=None) -> None:
+    """_inbox를 매칭·저장하고 보고서를 출력한다. 내보내기에 실패한 방은 walk_state.json의 failed에 쌓는다."""
+    from .walk_policy import record_failures
+
+    report = process_inbox(args.archive, _cloud_path(args), policy)
+    print(report.markdown())
+    if walk is None and unread is None and retry is None:
+        return
+    failed = (walk.export_failures if walk else []) + (unread.export_failures if unread else []) + (retry.not_found + retry.failed if retry else [])
+    saved_titles = {t for _, t, *_ in report.saved} | {t for t, _ in report.local}
+    remaining = record_failures(args.archive, failed, saved_titles)
+    if remaining:
+        print(f"내보내기 실패(누적 {len(remaining)}개, archive/walk_state.json의 failed):", ", ".join(remaining))
+
+
+def _run(args, policy: Policy) -> int:
+    if not _confirm(args):
+        print("취소했습니다.")
+        return EXIT_PROBLEM
+    from .ui import UiError  # Windows 전용 의존성은 순회할 때만 불러온다
+
+    try:
+        walk, unread, retry, code = _export_from_kakaotalk(args, policy)
+    except UiError as exc:
+        print(f"중단: {exc}", file=sys.stderr)
+        return EXIT_STOPPED
+    _save_inbox(args, policy, walk, unread, retry)
+    if walk is not None and not walk.exported and not walk.stopped_by_rule and not code:
+        return EXIT_NOTHING_DONE
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-
-    if args.cmd == "snapshot":
-        from .cloud import collect_snapshot  # Playwright는 이 명령에서만 불러온다
-
-        try:
-            snapshot = collect_snapshot(args.profile, args.out, args.limit, headed=args.headed)
-        except RuntimeError as exc:
-            print(f"중단: {exc}", file=sys.stderr)
-            return 2
-        print(f"저장: {args.out} (방 {len(snapshot['rooms'])}개, 전체 수집 {'예' if snapshot['complete'] else '아니오(시험용)'})")
-        return 0
-
-    if args.cmd == "verify":
-        from .verify import markdown, verify_archive
-
-        report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
-        (args.archive / "verify.md").write_text(report, encoding="utf-8", newline="\n")
-        print(report)
-        return 1 if any(r.status == "의심" for r in results) else 0
-
-    policy = load_policy(args.config)
-    if args.cmd == "download":
-        from .download import AuthError, run_download
-
-        try:
-            stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
-                                  delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers, full=args.full))
-        except AuthError as exc:
-            print(f"중단: {exc}", file=sys.stderr)
-            return 2
-        print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
-        print(f"방×종류: 변경 없음 {stats.rooms_unchanged}, 새 항목만 확인 {stats.rooms_quick}, 전체 점검 {stats.rooms_full}")
-        if stats.stopped:
-            print("멈춤:", stats.stopped)
-        for line in stats.failed[:30]:
-            print("  실패:", line)
-        return 1 if stats.failed or stats.rate_limited else 0
-
-    walk = None
-    exit_code = 0
-    if args.cmd == "run":
-        want_unread = args.read_unread or args.only_unread
-        print(NOTICE)
-        if want_unread:
-            print(NOTICE_UNREAD)
-        if not args.yes and input("진행하려면 y를 입력: ").strip().lower() != "y":
-            print("취소했습니다.")
-            return 1
-        from .ui import UiError, read_unread_and_export, walk_and_export  # Windows 전용 의존성은 순회할 때만 불러온다
-        from .walk_policy import StopRule, covered_through, decide_stop_before, load_state, record_pass
-
-        since = datetime.fromisoformat(args.since) if args.since else None
-        started_at = datetime.now().replace(microsecond=0)
-        state = load_state(args.archive)
-        stop_before = decide_stop_before(args.full, since, covered_through(state))
-        seconds = args.max_minutes * 60 if args.max_minutes else None
-        try:
-            if not args.only_unread:
-                if stop_before is None:
-                    print("목록 끝까지 처리합니다(전체 백업 또는 첫 순회).")
-                else:
-                    print(f"마지막 메시지가 {stop_before:%Y-%m-%d %H:%M} 이전인 방이 연달아 나오면 멈춥니다.")
-                walk = walk_and_export(args.archive / "_inbox", args.limit, max_seconds=seconds,
-                                       stop_rule=StopRule(stop_before, policy.pinned_rows))
-                reason = "목록 끝" if walk.finished else "기준 시각 이전의 방이 연달아 나옴" if walk.stopped_by_rule else \
-                    walk.aborted or "제한(--limit/--max-minutes)"
-                print(
-                    f"순회: {walk.rows}행, 내보냄 {len(walk.exported)}, 안읽음 건너뜀 {walk.skipped_unread}, "
-                    f"내보내기 실패 {len(walk.export_failures)}, 멈춘 이유: {reason}"
-                )
-                if walk.aborted:
-                    exit_code = 2
-                if record_pass(args.archive, state, started_at, walk.finished or walk.stopped_by_rule, args.full, since):
-                    print(f"기준 시각을 {started_at:%Y-%m-%d %H:%M}로 갱신했습니다.")
-                if walk.skipped_unread:
-                    print(f"안읽은 방 {walk.skipped_unread}개는 건너뛰었습니다. 읽어도 된다면 `run --only-unread`로 따로 읽을 수 있습니다.")
-            if want_unread:
-                unread = read_unread_and_export(args.archive / "_inbox", max_seconds=seconds)
-                print(f"안읽음: 내보냄 {len(unread.exported)}, 실패 {len(unread.export_failures)}, 반복 {unread.rounds}회, "
-                      f"{'안읽음 탭이 비었습니다' if unread.emptied else '중단: ' + unread.aborted}")
-                if not unread.emptied:
-                    exit_code = 2
-        except UiError as exc:
-            print(f"중단: {exc}", file=sys.stderr)
-            return 2
-
-    report = process_inbox(args.archive, args.cloud, policy)
-    print(report.markdown())
-    if walk is not None:
-        if walk.export_failures:
-            print("내보내기 실패:", ", ".join(walk.export_failures))
-        if not walk.exported and not walk.stopped_by_rule and not exit_code:
-            return 3  # 거의 아무것도 처리하지 못했다
-    return exit_code
+    try:
+        if args.cmd == "snapshot":
+            return _snapshot(args)
+        if args.cmd == "verify":
+            return _verify(args)
+        policy = load_policy(args.config)
+        if args.cmd == "download":
+            return _download(args, policy)
+        if args.cmd == "run":
+            return _run(args, policy)
+        _save_inbox(args, policy)
+        return EXIT_OK
+    except (CloudError, ConfigError) as exc:
+        print(f"중단: {exc}", file=sys.stderr)
+        return EXIT_STOPPED
 
 
 if __name__ == "__main__":

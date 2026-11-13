@@ -5,14 +5,26 @@
 """
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .jsonio import read_json, write_json
+
 MARGIN = timedelta(minutes=2)  # 메시지 시각이 분 단위라 기준 시각 근처는 새 메시지로 보고 연다
 CONSECUTIVE = 3  # 안 바뀐 방이 이만큼 연달아 나와야 멈춘다(한 방의 이상한 시각 하나로 멈추지 않게)
 FAILURE_LIMIT = 5  # 열기·저장이 연속으로 이만큼 실패하면 계속하지 않고 중단한다
+
+
+class FailureStreak:
+    """방 열기·저장의 연속 실패를 센다. update(ok)가 한도(FAILURE_LIMIT)에 닿으면 중단 사유를, 아니면 빈 문자열을 돌려준다."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def update(self, ok: bool) -> str:
+        self.count = 0 if ok else self.count + 1
+        return f"방 열기·저장이 연속 {FAILURE_LIMIT}번 실패해 중단" if self.count >= FAILURE_LIMIT else ""
 
 
 def decide_stop_before(full: bool, since: datetime | None, covered_through: datetime | None) -> datetime | None:
@@ -42,13 +54,23 @@ class StopRule:
 
 
 def load_state(archive: Path) -> dict:
-    path = archive / "walk_state.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return read_json(archive / "walk_state.json")
 
 
 def covered_through(state: dict) -> datetime | None:
     value = state.get("coveredThrough")
     return datetime.fromisoformat(value) if value else None
+
+
+def record_failures(archive: Path, failed: list[str], saved_titles: set[str]) -> list[str]:
+    """내보내기에 실패한 방 이름을 walk_state.json의 failed에 쌓고, 이번에 저장된 방은 뺀다. 남은 목록을 돌려준다."""
+    state = load_state(archive)
+    if not failed and "failed" not in state:
+        return []
+    remaining = sorted((set(state.get("failed", [])) | set(failed)) - saved_titles)
+    state["failed"] = remaining
+    write_json(archive / "walk_state.json", state)
+    return remaining
 
 
 def record_pass(archive: Path, state: dict, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
@@ -61,6 +83,5 @@ def record_pass(archive: Path, state: dict, started_at: datetime, completed: boo
     if since is not None and not full and (previous is None or since > previous):
         return False
     state["coveredThrough"] = started_at.isoformat(timespec="seconds")
-    archive.mkdir(parents=True, exist_ok=True)
-    (archive / "walk_state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+    write_json(archive / "walk_state.json", state)
     return True

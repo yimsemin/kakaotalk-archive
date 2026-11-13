@@ -2,20 +2,19 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .naming import split_original
-from .parser import FILE_LINE, clock_to_hm
+from .jsonio import read_json
+from .naming import is_local_id, original_part, split_original
+from .parser import clock_to_hm
 from .store import load_existing
 
 OK, SUSPECT, UNDECIDABLE = "일치", "의심", "판정 불가"
 _PHOTO = re.compile(r"^사진(?: (\d+)장)?$")
-_STORED_NAME = re.compile(r"^\d{8}-\d{6}_[0-9a-f]+_?")
 MEDIA_SLACK = (0, -1, 1)  # 사진 줄의 시각과 클라우드 생성 시각이 이 분 수만큼 어긋나도 같은 사진으로 본다
 
 
@@ -83,7 +82,7 @@ def _file_hash(path: Path) -> str:
 
 
 def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    manifest = read_json(directory / "manifest.json")
     result = RoomResult(manifest["id"], manifest["title"])
     export = load_existing(directory)
 
@@ -93,7 +92,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
         result.undecidable("저장된 메시지 없음")
 
     index_path = directory / "attachments.json"
-    index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
+    index = read_json(index_path)
     stored = {"files": index.get("files", {}), "media": index.get("media", {})}
 
     # 받은 파일 자체: 있는지, 크기·해시가 기록과 같은지, 서버가 목록과 다른 크기를 준 항목
@@ -117,7 +116,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
 
     want_files = export.attachment_names
     want_media = _export_media_minutes(export)
-    if manifest["id"].startswith("pc-"):
+    if is_local_id(manifest["id"]):
         if want_files or want_media:
             result.undecidable("클라우드에 매칭되지 않은 방이라 내보내기의 첨부·사진을 대조할 수 없음")
         return result
@@ -130,13 +129,13 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
     in_span = (lambda when: span[0] <= when.date().isoformat() <= span[1]) if span else (lambda when: False)
 
     # 파일: 내보내기의 '파일: 이름'과 받은 파일의 원래 이름
-    have_names = {_STORED_NAME.sub("", rec["name"]) for rec in stored["files"].values()}
+    have_names = {original_part(rec["name"]) for rec in stored["files"].values()}
     wanted = {"".join(split_original(n)): n for n in want_files}
     only_export = [orig for key, orig in wanted.items() if key not in have_names]
     only_cloud = [rec for rec in stored["files"].values()
-                  if _STORED_NAME.sub("", rec["name"]) not in wanted]
+                  if original_part(rec["name"]) not in wanted]
     if only_export:
-        result.suspect(f"내보내기에만 있고 클라우드에서 받지 못한 파일 {len(only_export)}개: {_sample(only_export)}")
+        result.suspect(f"내보내기에만 있고 클라우드에서 받지 못한 파일 {len(only_export)}개: {_sample(only_export)} (톡클라우드에 백업한 뒤 다시 받아도 남으면 보관 기간 만료로 복구할 수 없다)")
     outside = [r for r in only_cloud if not in_span(datetime.fromtimestamp(int(r["createdAt"]) / 1000))]
     inside = [r["name"] for r in only_cloud if r not in outside]
     if inside:

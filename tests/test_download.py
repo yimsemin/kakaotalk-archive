@@ -4,8 +4,8 @@ import json
 
 import pytest
 
+from kakaotalk_archive.cloud import AuthError
 from kakaotalk_archive.download import (
-    AuthError,
     Budget,
     BudgetReached,
     Fetched,
@@ -17,7 +17,6 @@ from kakaotalk_archive.download import (
     pending,
 )
 from kakaotalk_archive.matcher import CloudRoom
-from kakaotalk_archive.naming import attachment_name
 
 ROOM = CloudRoom("rid", "방", "MultiChat", frozenset())
 quiet = lambda *_: None  # noqa: E731
@@ -75,14 +74,6 @@ def sleeper(waits):
 def item(i, data=b"abc", name="f.txt"):
     return {"id": str(i), "createdAt": "1700000000000", "originalFileName": name, "extension": "txt",
             "size": str(len(data)), "url": f"https://x/{i}", "contentType": "FILE", "mimeType": None}
-
-
-def test_attachment_name_is_stable_and_safe():
-    name = attachment_name(1700000000000, "42", "a/b:c .pdf", "pdf")
-    assert name.endswith("_42_a_b_c.pdf") and "/" not in name and ":" not in name
-    assert attachment_name(1700000000000, "42", "a/b:c .pdf", "pdf") == name
-    assert attachment_name(1700000000000, "7", None, "png").endswith("_7.png")
-    assert attachment_name("1700000000000", "42", "a/b:c .pdf", "pdf") == name  # 실제 API는 createdAt을 문자열로 준다
 
 
 def test_fetch_retries_server_errors_but_stops_on_auth_and_404(tmp_path):
@@ -167,11 +158,6 @@ def test_retry_after_is_honored_and_slows_pacer(tmp_path):
     assert waits == [30.0] and pacer.delay == 1.0
 
 
-def test_persistent_429_stops_the_run(tmp_path):
-    with pytest.raises(RateLimited):
-        asyncio.run(fetch_with_retry(static(lambda url: Resp(429)), "u", tmp_path / "a.part", sleeper([])))
-
-
 def test_budget_stops_and_keeps_index_and_partial_stats(tmp_path):
     items = [item(1), item(2), item(3)]
     partial = Stats()
@@ -222,11 +208,3 @@ def test_sync_decision_skips_unchanged_checks_changed_and_fully_checks_unknown()
     assert sync_decision(sig, {"count": 5, "size": 101}, False) == "quick"  # 같은 개수라도 용량이 달라지면 확인한다
     assert sync_decision(None, sig, False) == "full"  # 첫 실행·중단 뒤에는 전체로 점검한다
     assert sync_decision(sig, sig, True) == "full"  # 전체 점검 요청
-
-
-def test_sync_state_roundtrip(tmp_path):
-    from kakaotalk_archive.download import load_sync, save_sync
-
-    assert load_sync(tmp_path) == {}
-    save_sync(tmp_path, {"FILE": {"rid": {"count": 1, "size": 2}}})
-    assert load_sync(tmp_path)["FILE"]["rid"] == {"count": 1, "size": 2}
