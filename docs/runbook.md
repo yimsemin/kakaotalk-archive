@@ -21,8 +21,9 @@
 
 1. 짧은 시험부터 한다: `uv run python -m kakaotalk_archive run --cloud archive/cloud_snapshot.json --limit 10 --yes`. 방이 열리고 닫히는지, 내보냄이 10에 가까운지, 실패가 0인지 본다(`--limit`으로 끊은 순회는 기준 시각을 갱신하지 않는다).
 2. 사용자가 요청한 종류로 본 실행을 한다.
-   - 기본: `run --cloud archive/cloud_snapshot.json` — 지난번 이후 바뀐 방만. 기준 시각이 없는 첫 실행은 목록 끝까지 간다.
-   - 전체 백업: `--full`(끝까지). 특정 기간까지: `--since YYYY-MM-DD`. 안읽음만: `--only-unread`. 일반 순회 뒤 안읽음까지: `--read-unread`.
+   - 기본: `run --cloud archive/cloud_snapshot.json` — 지난번 이후 바뀐 방만. 기준 시각이 없는 첫 실행은 목록 끝까지 간다. 평소에는 이것만 쓴다.
+   - 실패한 방 재시도: `--retry-failed` — 순회하지 않고 `archive/walk_state.json`의 `failed`에 있는 방 이름을 검색해, 제목이 정확히 같은 방만 다시 내보낸다(검색 결과를 위에서부터 열어 보므로 같은 사람이 든 다른 방도 읽음 처리될 수 있다). 사용자 승인이 필요하다.
+   - 전체 백업: `--full`(끝까지, 방 1,000여 개에서 3시간 이상 걸리고 읽음 처리가 많으므로 첫 백업이나 사용자가 요청할 때만). 특정 기간까지: `--since YYYY-MM-DD`. 안읽음만: `--only-unread`. 일반 순회 뒤 안읽음까지: `--read-unread`.
    - 시간 한도가 필요하면 `--max-minutes N`. 오래 걸리면 백그라운드로 실행하고 출력을 `logs/walk.log` 같은 파일로 남긴다.
 3. 도는 동안 카카오톡 화면을 조작하지 않는다. 사용자가 멈추라고 하면 프로세스를 멈추고 카카오톡을 더 건드리지 않는다.
 
