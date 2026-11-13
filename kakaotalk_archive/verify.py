@@ -136,7 +136,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
     only_cloud = [rec for rec in stored["files"].values()
                   if _STORED_NAME.sub("", rec["name"]) not in wanted]
     if only_export:
-        result.suspect(f"내보내기에만 있고 클라우드에서 받지 못한 파일 {len(only_export)}개: {_sample(only_export)}")
+        result.suspect(f"내보내기에만 있고 클라우드에서 받지 못한 파일 {len(only_export)}개: {_sample(only_export)} (톡클라우드에 백업한 뒤 다시 받아도 남으면 보관 기간 만료로 복구할 수 없다)")
     outside = [r for r in only_cloud if not in_span(datetime.fromtimestamp(int(r["createdAt"]) / 1000))]
     inside = [r["name"] for r in only_cloud if r not in outside]
     if inside:

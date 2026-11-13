@@ -96,6 +96,27 @@ def _backfill_pc(root: Path, state: dict) -> None:
         pc[lid] = {"title": m["title"], "cloud": None if is_local else m["id"], "evidence": m.get("matchEvidence") or ""}
 
 
+def _migrate_ids(root: Path, state: dict, exports: list[tuple[Path, Export]]) -> None:
+    """이전 산식의 PC ID로 저장된 방을 새 ID로 옮긴다. 이름이 같은 방만 옮겨 다른 방과 섞이지 않게 한다."""
+    for _, ex in exports:
+        new, old = ex.local_id, ex.legacy_local_id
+        if not new or new == old:
+            continue
+        entry = state["pc"].get(old)
+        if entry and entry["title"] == ex.title and new not in state["pc"]:
+            state["pc"][new] = state["pc"].pop(old)
+        for directory in root.glob(f"{old}_*"):
+            manifest = directory / "manifest.json"
+            target = root / (new + directory.name[len(old):])
+            if not manifest.exists() or target.exists():
+                continue
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            if data["id"] == old and data["title"] == ex.title:
+                data["id"] = new
+                manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                directory.rename(target)
+
+
 def _track_rooms(state: dict, cloud: list[CloudRoom], report: Report) -> None:
     known = state.get("rooms", {})
     now = {r.id: r.title for r in cloud if r.chat_type in BACKUP_TYPES}
@@ -138,6 +159,8 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
             continue
         best[same_room] = len(exports)
         exports.append((p, ex))
+
+    _migrate_ids(root, state, exports)
 
     # 순회를 나눠서 해도 같은 이름의 PC 방 수를 알 수 있게 이전 실행에서 본 방까지 센다
     pc_titles: dict[str, set[str]] = {}

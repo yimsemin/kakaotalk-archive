@@ -276,3 +276,33 @@ def test_load_policy_reads_match_table(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text('[backup]\nmode = "all"\n\n[match]\n"pc-abc" = "c1"\n"pc-def" = "none"\n', encoding="utf-8")
     assert load_policy(cfg).match == {"pc-abc": "c1", "pc-def": "none"}
+
+
+JOIN = "--------------- 2024년 1월 2일 화요일 ---------------\n영희님이 들어왔습니다.\n"
+
+
+def test_local_id_ignores_join_lines_at_day_start():
+    a = parse_export(HEAD + JOIN + "[철수] [오전 9:05] 하나\n")
+    b = parse_export(HEAD + JOIN + "[민수] [오전 9:07] 둘\n")
+    assert a.local_id != b.local_id  # 입장 줄이 같아도 첫 메시지가 다르면 다른 방
+    assert a.local_id != a.legacy_local_id
+
+
+def test_legacy_pc_folder_moves_to_new_id(tmp_path):
+    root = tmp_path / "archive"
+    inbox = root / "_inbox"
+    inbox.mkdir(parents=True)
+    snap = tmp_path / "empty.json"
+    snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
+    text = HEAD + JOIN + "[철수] [오전 9:05] 하나\n"
+    ex = parse_export(text)
+    old = root / f"{ex.legacy_local_id}_철수"
+    (old / "messages").mkdir(parents=True)
+    (old / "messages" / "2024-01.txt").write_text(JOIN + "[철수] [오전 9:05] 하나\n", encoding="utf-8")
+    (old / "manifest.json").write_text(json.dumps({"id": ex.legacy_local_id, "title": "철수"}), encoding="utf-8")
+    (root / "state.json").write_text(json.dumps({"pc": {ex.legacy_local_id: {"title": "철수", "cloud": None, "evidence": "none"}}}), encoding="utf-8")
+    (inbox / "1.txt").write_text(text, encoding="utf-8")
+    report = process_inbox(root, snap, Policy())
+    assert [d.name for d in root.glob("pc-*")] == [f"{ex.local_id}_철수"]
+    assert json.loads((root / "state.json").read_text(encoding="utf-8"))["pc"].keys() == {ex.local_id}
+    assert report.local and not report.skipped

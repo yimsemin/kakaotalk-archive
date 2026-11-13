@@ -63,14 +63,29 @@ class Export:
                     names.add(hit.group(1))
         return names
 
+    @staticmethod
+    def _pc_id(iso: str, messages: list[Message]) -> str:
+        basis = "\n".join([iso, *(repr(m.key) for m in messages[:3])])
+        return "pc-" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+
     @property
     def local_id(self) -> str | None:
-        """클라우드 ID가 없는 방의 고정 ID. 가장 오래된 날의 앞쪽 메시지로 만들고 방 이름은 쓰지 않는다(이름이 바뀌어도 유지)."""
+        """클라우드 ID가 없는 방의 고정 ID. 보낸 사람이 있는 메시지가 처음 나오는 날의 앞쪽 메시지로 만들고
+        방 이름은 쓰지 않는다(이름이 바뀌어도 유지). 입퇴장 줄은 방마다 같을 수 있어 뺀다.
+        메시지 본문이 하나도 없으면 입퇴장 줄까지 포함한 `legacy_local_id`와 같다."""
+        for iso, day in self.days.items():
+            body = [m for m in day.messages if m.sender is not None]
+            if body:
+                return self._pc_id(iso, body)
+        return self.legacy_local_id
+
+    @property
+    def legacy_local_id(self) -> str | None:
+        """이전 산식의 ID(가장 오래된 날의 앞쪽 3개 줄, 입퇴장 줄 포함). 이미 저장된 폴더를 새 ID로 옮길 때만 쓴다."""
         if not self.days:
             return None
         iso, day = next(iter(self.days.items()))
-        basis = "\n".join([iso, *(repr(m.key) for m in day.messages[:3])])
-        return "pc-" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+        return self._pc_id(iso, day.messages)
 
     @property
     def date_range(self) -> tuple[str, str] | None:
