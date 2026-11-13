@@ -1,9 +1,10 @@
 """방 폴더의 manifest.json을 모아 AI가 먼저 읽는 방 목록(archive/index.md)을 만든다."""
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
+
+from .jsonio import read_json, write_text
 
 
 def _cell(text: str) -> str:
@@ -14,12 +15,8 @@ def build_index(root: Path) -> int:
     """index.md를 새로 쓰고 방 수를 돌려준다. 마지막 메시지 날짜가 늦은 방이 위에 온다."""
     rows = []
     for manifest in root.glob("*/manifest.json"):
-        m = json.loads(manifest.read_text(encoding="utf-8"))
-        attachments = 0
-        att = manifest.parent / "attachments.json"
-        if att.exists():
-            data = json.loads(att.read_text(encoding="utf-8"))
-            attachments = sum(len(v) for v in data.values())
+        m = read_json(manifest)
+        attachments = sum(len(v) for v in read_json(manifest.parent / "attachments.json").values())
         rows.append((m.get("lastDate") or "", m, manifest.parent.name, attachments))
     rows.sort(key=lambda r: r[0], reverse=True)
     lines = [
@@ -37,5 +34,5 @@ def build_index(root: Path) -> int:
             f"| {m.get('lastDate') or ''} | {m.get('firstDate') or ''} | "
             f"{m.get('messageCount', 0)} | {attachments} | {m.get('chatType') or '-'} | {_cell(folder)} |"
         )
-    (root / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text(root / "index.md", "\n".join(lines) + "\n")
     return len(rows)
