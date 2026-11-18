@@ -11,6 +11,7 @@
 - 방 목록 `archive/index.md`: 방별 마지막·처음 메시지 날짜, 메시지·첨부 수, 폴더를 마지막 날짜순으로 모아 AI가 먼저 읽게 한다(`process`가 새로 만든다).
 - 조사 결과(`docs/findings.md`), 계획(`docs/plan.md`), 순회 실행 절차(`docs/runbook.md`), 화면 진단 스크립트(`scripts/`), 테스트.
 
+- `download`가 받은 파일·사진·동영상의 수정 시각을 방에 올라온 시각으로 맞춘다(이미 받은 파일도 다음 실행 때 바로잡음).
 - 설정 예시(`config.example.toml`)와 설정 검증(알 수 없는 키·잘못된 값은 오류로 중단), GitHub Actions 테스트(Windows).
 
 ### Changed
