@@ -15,6 +15,7 @@
 - 설정 예시(`config.example.toml`)와 설정 검증(알 수 없는 키·잘못된 값은 오류로 중단), GitHub Actions 테스트(Windows).
 
 ### Changed
+- uv 캐시를 프로젝트 안(`.cache/uv`)에 둔다(`pyproject.toml`의 `[tool.uv] cache-dir`). 프로젝트 폴더를 지우면 캐시도 함께 지워진다.
 - `run`·`process`의 `--cloud`와 `snapshot --out`은 기본으로 `<archive>/cloud_snapshot.json`을 쓴다.
 - 구조 정리: CLI·파이프라인·순회·다운로드를 단계별 함수로 나누고 설정·보고서·JSON 쓰기·이전 버전 정리(`legacy`)를 별도 모듈로 분리, `snapshot`과 `download`가 톡클라우드 세션·목록 조회 코드를 공유, 테스트를 모듈별로 나눔.
 - 클라우드 방과 맞지 않는 방이 메시지 본문 없이 입퇴장 기록뿐이거나 비어 있으면 저장하지 않고 보고서에 "내용 없어 저장 안 함"으로 올린다.
