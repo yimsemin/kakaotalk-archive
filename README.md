@@ -9,9 +9,11 @@ Windows 카카오톡 PC의 대화방(1:1, 나와의 대화, 그룹)을 방별 �
 uv sync
 uv run python -m kakaotalk_archive snapshot --headed   # 전용 Chrome 창에서 톡클라우드에 로그인(로그인은 창을 닫으면 사라지므로 snapshot·download는 --headed로 실행)
 uv run python -m kakaotalk_archive download --dry-run --headed  # 받을 항목 수·용량만 센다
-uv run python -m kakaotalk_archive download --headed            # 첨부·사진·동영상을 방 폴더로 받는다(--room <방 ID>로 한 방만)
+uv run python -m kakaotalk_archive download --headed            # 첨부·사진·동영상을 방 폴더로 받는다(파일 수정 시각은 방에 올라온 시각)(--room <방 ID>로 한 방만)
 uv run python -m kakaotalk_archive download --full --headed     # 전체 점검: 바뀌지 않은 방도 모든 항목을 다시 조회한다
 uv run python -m kakaotalk_archive verify            # 백업 검증: 방별 일치/의심/판정 불가를 archive/verify.md에 쓴다(읽기 전용. --hash는 받은 파일 해시를 다시 계산)
+uv run python -m kakaotalk_archive cleanup --room <방 ID> --limit 1 --headed   # 톡클라우드 정리 dry-run: 로컬에서 검증된 항목만 후보로 보여 주고 승인 토큰을 낸다(설정의 [cleanup] allow에 방 ID 필요)
+uv run python -m kakaotalk_archive cleanup --room <방 ID> --limit 1 --approve <토큰> --headed   # 승인한 후보만 톡클라우드 휴지통으로 옮긴다(영구 삭제 없음, 로컬 파일은 그대로)
 uv run python -m kakaotalk_archive download --headed --max-gb 5 --delay 1   # 1회 상한(5GB)과 요청 전 대기(1초). `--workers`로 동시 수(기본·최대 5)를 줄인다. 다시 실행하면 이어서 받는다
 uv run python -m kakaotalk_archive run                 # 지난번 이후 바뀐 방만(첫 실행은 끝까지)
 uv run python -m kakaotalk_archive run --full          # 전체 백업: 끝까지

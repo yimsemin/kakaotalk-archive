@@ -41,3 +41,9 @@ def test_example_config_is_valid():
 def test_unrelated_sections_are_ignored(tmp_path):
     cfg = write(tmp_path, '[[rooms]]\nname = "예전 시험 방"\n\n[walk]\npinned_rows = 1\n')
     assert load_policy(cfg).pinned_rows == 1
+
+
+def test_cleanup_allow_is_read_and_validated(tmp_path):
+    assert load_policy(write(tmp_path, '[cleanup]\nallow = ["r1"]\n')).cleanup_allow == {"r1"}
+    with pytest.raises(ConfigError, match="알 수 없는 키"):
+        load_policy(write(tmp_path, '[cleanup]\nallw = ["r1"]\n'))

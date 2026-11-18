@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / cleanup(휴지통 정리) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증)."""
 from __future__ import annotations
 
 import argparse
@@ -68,6 +68,13 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
     ver = sub.add_parser("verify", help="백업을 검증해 일치/의심/판정 불가를 보고한다(읽기 전용)")
     ver.add_argument("--hash", action="store_true", help="받은 파일의 SHA-256을 다시 계산한다(오래 걸림)")
+    clean = sub.add_parser("cleanup", help="로컬에 검증된 톡클라우드 항목을 지정한 방에서 휴지통으로 옮긴다(기본 dry-run)")
+    clean.add_argument("--room", required=True, help="정리할 방 ID(설정의 [cleanup] allow에 있어야 함)")
+    clean.add_argument("--kind", choices=("files", "media", "all"), default="all", help="정리할 종류(기본 all)")
+    clean.add_argument("--limit", type=int, default=0, help="후보를 오래된 순으로 이 개수까지만(시험용, 0=제한 없음)")
+    clean.add_argument("--approve", metavar="토큰", help="dry-run이 보여 준 승인 토큰. 있어야만 실제로 휴지통으로 옮긴다")
+    clean.add_argument("--profile", type=Path, default=Path(".browser-profile"))
+    clean.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
     return ap
@@ -108,6 +115,16 @@ def _download(args, policy: Policy) -> int:
     for line in stats.failed[:30]:
         print("  실패:", line)
     return EXIT_PROBLEM if stats.failed or stats.rate_limited else EXIT_OK
+
+
+def _cleanup(args, policy: Policy) -> int:
+    from .cleanup import run_cleanup  # Playwright는 승인 후 실행에서만 쓰인다
+
+    kinds = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}[args.kind]
+    plan = asyncio.run(run_cleanup(args.profile, args.archive, args.room, policy, kinds, args.limit, args.approve, args.headed))
+    for line in plan.skipped[:30]:
+        print("  후보 제외:", line)
+    return EXIT_OK
 
 
 def _retry(inbox: Path, state: dict):
@@ -226,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         policy = load_policy(args.config)
         if args.cmd == "download":
             return _download(args, policy)
+        if args.cmd == "cleanup":
+            return _cleanup(args, policy)
         if args.cmd == "run":
             return _run(args, policy)
         _save_inbox(args, policy)

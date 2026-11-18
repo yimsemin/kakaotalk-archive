@@ -12,3 +12,6 @@ allow = []             # mode = "allow"일 때 백업할 방 ID
 
 [walk]
 pinned_rows = 0        # 카카오톡 목록 맨 위에 고정(핀)한 방의 수
+
+[cleanup]
+allow = []             # 톡클라우드 휴지통 정리(cleanup)를 허용할 방 ID. 여기에 없는 방은 정리하지 않는다

@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -106,11 +107,16 @@ def test_download_room_saves_verifies_and_resumes(tmp_path):
     assert (folder / "files" / rec["name"]).read_bytes() == b"hello"
     assert rec["sha256"] == hashlib.sha256(b"hello").hexdigest()
 
+    path = folder / "files" / rec["name"]
+    assert path.stat().st_mtime == 1700000000  # 수정 시각 = 방에 올라온 시각
+    os.utime(path, (1, 1))
+
     def must_not_fetch(url):
         pytest.fail("다시 받으면 안 됨")
 
     again = asyncio.run(download_room(static(must_not_fetch), tmp_path, ROOM, "FILE", items, log=quiet))
     assert (again.downloaded, again.skipped) == (0, 2)
+    assert path.stat().st_mtime == 1700000000  # 이미 받은 파일도 바로잡는다
 
     (folder / "files" / rec["name"]).unlink()  # 파일이 사라지면 다시 받는다
     assert [i["id"] for i in pending(items, index, folder / "files")] == ["1"]

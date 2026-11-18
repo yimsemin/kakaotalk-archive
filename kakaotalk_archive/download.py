@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import random
 import urllib.error
 import urllib.request
@@ -161,6 +162,15 @@ def save_index(directory: Path, index: dict) -> None:
     write_json(directory / "attachments.json", index, indent=1)
 
 
+def stamp_mtime(path: Path, created_ms: int | str) -> None:
+    """파일의 수정 시각을 방에 올라온 시각(createdAt)으로 맞춘다. 이미 같으면 건드리지 않는다."""
+    if not created_ms or not path.exists():
+        return
+    seconds = int(created_ms) / 1000
+    if abs(path.stat().st_mtime - seconds) >= 0.001:
+        os.utime(path, (seconds, seconds))
+
+
 def pending(items: list[dict], index_part: dict, folder: Path) -> list[dict]:
     """아직 받지 않았거나 파일이 없거나 크기가 다른 항목."""
     todo = []
@@ -188,6 +198,10 @@ async def download_room(download, root: Path, room: CloudRoom, kind: str, items:
         stats.downloaded += len(todo)
         return stats
     folder.mkdir(parents=True, exist_ok=True)
+    todo_ids = {it["id"] for it in todo}
+    for it in items:  # 이미 받아 둔 파일도 수정 시각을 올라온 시각으로 맞춘다
+        if it["id"] not in todo_ids:
+            stamp_mtime(folder / part[it["id"]]["name"], it["createdAt"])
 
     queue, stop, done = deque(todo), [], [0]
 
@@ -203,6 +217,7 @@ async def download_room(download, root: Path, room: CloudRoom, kind: str, items:
                     await pacer.wait()
                 res = await fetch_with_retry(download, it["url"], tmp, pacer=pacer)
                 tmp.replace(folder / name)
+                stamp_mtime(folder / name, it["createdAt"])
                 record = {"name": name, "size": res.size, "sha256": res.sha256, "createdAt": it["createdAt"]}
                 if it["size"] and res.size != int(it["size"]):
                     record["expectedSize"] = int(it["size"])  # 서버가 준 파일이 목록의 크기와 다르다(손상 아님, 검증 단계에서 의심으로 보고)

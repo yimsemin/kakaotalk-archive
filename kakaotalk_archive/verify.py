@@ -73,7 +73,7 @@ def _match_media(want: Counter, have: Counter) -> tuple[list[datetime], list[dat
     return missing, sorted(k for k, n in have.items() for _ in range(n))
 
 
-def _file_hash(path: Path) -> str:
+def file_hash(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         while chunk := fh.read(1 << 20):
@@ -104,7 +104,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
                 gone.append(rec["name"])
             elif path.stat().st_size != rec["size"]:
                 bad_size.append(rec["name"])
-            elif rehash and _file_hash(path) != rec["sha256"]:
+            elif rehash and file_hash(path) != rec["sha256"]:
                 bad_hash.append(rec["name"])
             if "expectedSize" in rec:
                 server_diff.append(rec["name"])
