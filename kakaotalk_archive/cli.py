@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / cleanup(휴지통 정리) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / cleanup(휴지통 정리) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .cloud import CloudError
 from .config import ConfigError, Policy, load_policy
+from .control import STOP_KEY, RunControl
 from .pipeline import process_inbox
 
 EXIT_OK = 0
@@ -23,6 +24,7 @@ NOTICE = """\
 - 지난번에 확인한 시각 이후에 바뀐 방만 처리하고, 그 이전 방이 연달아 나오면 멈춥니다(--full은 끝까지, --since는 그 날짜까지).
 - 카카오톡 PC가 로그인되어 '채팅' 탭의 '전체'가 보이는 상태여야 합니다.
 - 실행 중에는 마우스와 키보드를 건드리지 마세요. 절전이 꺼져 있어야 합니다.
+- 멈추려면 {stop_key} 키를 누르세요. 처리 중이던 방까지 마치고 멈추며, 그때까지 내보낸 내용은 저장합니다.
 """
 
 NOTICE_UNREAD = """\
@@ -77,6 +79,9 @@ def _build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
+    dash = sub.add_parser("dashboard", help="웹 대시보드를 연다(이 창이 켜져 있는 동안만 동작하고, 창을 닫으면 꺼진다)")
+    dash.add_argument("--port", type=int, default=8765, help="시작할 포트(사용 중이면 다음 번호, 기본 8765)")
+    dash.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않는다")
     return ap
 
 
@@ -127,12 +132,12 @@ def _cleanup(args, policy: Policy) -> int:
     return EXIT_OK
 
 
-def _retry(inbox: Path, state: dict):
+def _retry(inbox: Path, state: dict, control: RunControl):
     from .ui import retry_and_export
 
     todo = [t for t in state.get("failed", []) if not t.startswith(("행 ", "("))]
     print(f"실패한 방 {len(todo)}개를 이름으로 검색해 다시 내보냅니다.")
-    retry = retry_and_export(inbox, todo)
+    retry = retry_and_export(inbox, todo, control=control)
     print(f"재시도: 내보냄 {len(retry.exported)}, 못 찾음 {len(retry.not_found)}, 저장 실패 {len(retry.failed)}"
           f"{', 중단: ' + retry.aborted if retry.aborted else ''}")
     if retry.not_found:
@@ -140,7 +145,7 @@ def _retry(inbox: Path, state: dict):
     return retry
 
 
-def _walk(args, state: dict, policy: Policy, inbox: Path, seconds: float | None):
+def _walk(args, state: dict, policy: Policy, inbox: Path, seconds: float | None, control: RunControl):
     from .ui import walk_and_export
     from .walk_policy import StopRule, covered_through, decide_stop_before, record_pass
 
@@ -151,7 +156,7 @@ def _walk(args, state: dict, policy: Policy, inbox: Path, seconds: float | None)
         print("목록 끝까지 처리합니다(전체 백업 또는 첫 순회).")
     else:
         print(f"마지막 메시지가 {stop_before:%Y-%m-%d %H:%M} 이전인 방이 연달아 나오면 멈춥니다.")
-    walk = walk_and_export(inbox, args.limit, max_seconds=seconds, stop_rule=StopRule(stop_before, policy.pinned_rows))
+    walk = walk_and_export(inbox, args.limit, max_seconds=seconds, stop_rule=StopRule(stop_before, policy.pinned_rows), control=control)
     reason = "목록 끝" if walk.finished else "기준 시각 이전의 방이 연달아 나옴" if walk.stopped_by_rule else \
         walk.aborted or "제한(--limit/--max-minutes)"
     print(f"순회: {walk.rows}행, 내보냄 {len(walk.exported)}, 안읽음 건너뜀 {walk.skipped_unread}, "
@@ -163,23 +168,23 @@ def _walk(args, state: dict, policy: Policy, inbox: Path, seconds: float | None)
     return walk
 
 
-def _read_unread(inbox: Path, seconds: float | None):
+def _read_unread(inbox: Path, seconds: float | None, control: RunControl):
     from .ui import read_unread_and_export
 
-    unread = read_unread_and_export(inbox, max_seconds=seconds)
+    unread = read_unread_and_export(inbox, max_seconds=seconds, control=control)
     print(f"안읽음: 내보냄 {len(unread.exported)}, 실패 {len(unread.export_failures)}, 반복 {unread.rounds}회, "
           f"{'안읽음 탭이 비었습니다' if unread.emptied else '중단: ' + unread.aborted}")
     return unread
 
 
 def _confirm(args) -> bool:
-    print(NOTICE)
+    print(NOTICE.format(stop_key=STOP_KEY))
     if args.read_unread or args.only_unread or args.retry_failed:
         print(NOTICE_UNREAD)
     return args.yes or input("진행하려면 y를 입력: ").strip().lower() == "y"
 
 
-def _export_from_kakaotalk(args, policy: Policy):
+def _export_from_kakaotalk(args, policy: Policy, control: RunControl):
     """카카오톡을 조작해 _inbox로 내보낸다. (순회, 안읽음, 재시도 결과, 종료 코드)를 돌려준다."""
     from .walk_policy import load_state
 
@@ -188,13 +193,13 @@ def _export_from_kakaotalk(args, policy: Policy):
     walk = unread = retry = None
     code = EXIT_OK
     if args.retry_failed:
-        retry = _retry(inbox, state)
+        retry = _retry(inbox, state, control)
         code = EXIT_STOPPED if retry.aborted else code
     elif not args.only_unread:
-        walk = _walk(args, state, policy, inbox, seconds)
+        walk = _walk(args, state, policy, inbox, seconds, control)
         code = EXIT_STOPPED if walk.aborted else code
-    if args.read_unread or args.only_unread:
-        unread = _read_unread(inbox, seconds)
+    if (args.read_unread or args.only_unread) and not control.stopped:  # 사용자가 멈췄으면 안읽은 방은 열지 않는다
+        unread = _read_unread(inbox, seconds, control)
         code = code if unread.emptied else EXIT_STOPPED
     return walk, unread, retry, code
 
@@ -220,15 +225,26 @@ def _run(args, policy: Policy) -> int:
         return EXIT_PROBLEM
     from .ui import UiError  # Windows 전용 의존성은 순회할 때만 불러온다
 
+    control, code = RunControl(args.archive, "run"), EXIT_STOPPED
     try:
-        walk, unread, retry, code = _export_from_kakaotalk(args, policy)
+        walk, unread, retry, code = _export_from_kakaotalk(args, policy, control)
+        control.update("저장 처리")
+        _save_inbox(args, policy, walk, unread, retry)
+        if walk is not None and not walk.exported and not walk.stopped_by_rule and not code:
+            code = EXIT_NOTHING_DONE
+        return code
     except UiError as exc:
         print(f"중단: {exc}", file=sys.stderr)
-        return EXIT_STOPPED
-    _save_inbox(args, policy, walk, unread, retry)
-    if walk is not None and not walk.exported and not walk.stopped_by_rule and not code:
-        return EXIT_NOTHING_DONE
-    return code
+        code = EXIT_STOPPED
+        return code
+    finally:
+        control.finish(code)
+
+
+def _dashboard(args) -> int:
+    from .dashboard import serve
+
+    return serve(args.archive, args.config, args.port, open_browser=not args.no_browser)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -240,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
             return _snapshot(args)
         if args.cmd == "verify":
             return _verify(args)
+        if args.cmd == "dashboard":
+            return _dashboard(args)
         policy = load_policy(args.config)
         if args.cmd == "download":
             return _download(args, policy)

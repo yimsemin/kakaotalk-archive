@@ -1,0 +1,102 @@
+"""대시보드의 작업 실행기. 한 번에 작업 하나를 별도 프로세스로 돌리고, 출력과 진행 상황을 화면에 넘긴다.
+
+작업 프로세스는 대시보드와 같은 터미널 창을 공유한다. 창을 닫으면 대시보드와 작업이 함께 끝난다.
+"""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from .control import PROGRESS_FILE, clear_signals, request_stop
+from .jsonio import read_json
+
+LOG_LINES = 400  # 화면에 보여 줄 최근 출력 줄 수
+
+
+class JobBusy(RuntimeError):
+    """이미 다른 작업이 돌고 있을 때."""
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """작업과 그 아래 프로세스(Chrome 등)를 함께 끝낸다."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+class JobRunner:
+    def __init__(self, archive: Path) -> None:
+        self.archive = archive
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._job: dict | None = None
+        self._lines: deque[str] = deque(maxlen=LOG_LINES)
+
+    def start(self, feature_id: str, title: str, argv: list[str], graceful: bool) -> None:
+        """argv(실행할 전체 명령)를 새 작업으로 시작한다."""
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                raise JobBusy("다른 작업이 실행 중입니다. 끝나거나 멈춘 뒤에 실행하세요.")
+            clear_signals(self.archive)
+            self._lines.clear()
+            env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
+            kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
+            self._proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kwargs)
+            self._job = {"feature": feature_id, "title": title, "graceful": graceful, "startedAt": time.time(), "endedAt": None,
+                         "stopRequested": False, "forced": False, "exitCode": None}
+            threading.Thread(target=self._pump, args=(self._proc, self._job), daemon=True).start()
+
+    def _pump(self, proc: subprocess.Popen, job: dict) -> None:
+        for raw in proc.stdout:
+            self._lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        code = proc.wait()
+        with self._lock:
+            job["exitCode"], job["endedAt"] = code, time.time()
+
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def stop(self, force: bool = False) -> None:
+        """멈춤을 요청한다. 처리 중이던 방까지 마치고 멈추는 작업은 신호만 보내고, force이거나 그런 작업이 아니면 바로 끝낸다."""
+        with self._lock:
+            if not self.running() or self._job is None:
+                return
+            self._job["stopRequested"] = True
+            if self._job["graceful"] and not force:
+                request_stop(self.archive)
+                return
+            self._job["forced"] = True
+            _kill_tree(self._proc)
+
+    def shutdown(self) -> None:
+        if self._proc is not None:
+            _kill_tree(self._proc)
+
+    def _progress(self) -> dict:
+        try:
+            return read_json(self.archive / PROGRESS_FILE)
+        except (OSError, ValueError):  # 쓰는 도중이거나 깨진 파일이면 이번 갱신은 건너뛴다
+            return {}
+
+    def snapshot(self) -> dict | None:
+        """화면에 보낼 현재 작업 상태. 작업을 돌린 적이 없으면 None."""
+        with self._lock:
+            if self._job is None:
+                return None
+            job, log = dict(self._job), list(self._lines)
+        end = job["endedAt"] or time.time()
+        job.update(state="done" if job["endedAt"] else "stopping" if job["stopRequested"] else "running",
+                   elapsed=int(end - job["startedAt"]), log=log, progress=self._progress())
+        return job

@@ -13,8 +13,9 @@ from pathlib import Path
 
 from pywinauto import Desktop, keyboard, mouse
 
+from .control import STOP_REASON, RunControl
 from .parser import newest_message_time_of_file
-from .walk_policy import FailureStreak, StopRule
+from .walk_policy import CONSECUTIVE, FailureStreak, StopRule
 
 WM_CLOSE = 0x0010
 ROOM_CLASS = "EVA_Window_Dblclk"
@@ -325,11 +326,14 @@ def _recheck_end(main, previous_fp: str) -> Selection | None:
 
 
 def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_seconds: float | None = None,
-                    stop_rule: StopRule | None = None) -> WalkResult:
+                    stop_rule: StopRule | None = None, control: RunControl | None = None) -> WalkResult:
     """'전체' 탭 목록을 Home부터 한 행씩 내려가며 안읽음이 아닌 방을 inbox/<번호>.txt로 내보낸다.
-    stop_rule이 있으면 내보낸 방의 가장 최근 메시지 시각으로 어디서 멈출지 판단한다(없으면 끝까지)."""
+    stop_rule이 있으면 내보낸 방의 가장 최근 메시지 시각으로 어디서 멈출지 판단한다(없으면 끝까지).
+    control이 있으면 진행 상황을 기록하고, 멈춤 신호가 오면 처리 중이던 방까지 마치고 멈춘다."""
+    control = control or RunControl()
     main = _prepare(inbox)
     ensure_all_tab(main)
+    control.update("순회", rows=0)
     result = WalkResult()
     _go_top(main, 0.3)
     _park_mouse(main)
@@ -339,6 +343,9 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     try:
         started = time.monotonic()
         while (limit is None or result.rows < limit) and (max_seconds is None or time.monotonic() - started < max_seconds):
+            if control.should_stop():
+                result.aborted = STOP_REASON
+                break
             sel = _read_selection(main)
             if sel.band is None:
                 raise UiError(f"{result.rows}번째 행에서 선택 띠를 찾지 못함")
@@ -367,6 +374,9 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
                         result.aborted = abort
                         break
+            control.update("순회", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread,
+                           failures=len(result.export_failures), unchanged=stop_rule.unchanged if stop_rule else 0, unchangedLimit=CONSECUTIVE,
+                           autoStop=bool(stop_rule and stop_rule.stop_before))
             if result.rows % 25 == 0:
                 log(f"  {result.rows}행 처리 (내보냄 {len(result.exported)})")
             keyboard.send_keys("{DOWN}")
@@ -379,9 +389,11 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     return result
 
 
-def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = None, max_rooms: int = 1000) -> UnreadResult:
+def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = None, max_rooms: int = 1000,
+                           control: RunControl | None = None) -> UnreadResult:
     """안읽음 탭의 방을 위에서부터 하나씩 열어(읽음 처리됨) 내보낸다. 탭이 빌 때까지 반복하고, 비었다고 본 뒤에도
     잠시 기다려 새 대화가 오면 다시 위에서부터 처리한다. 사용자가 읽기를 승인했을 때만 호출한다."""
+    control = control or RunControl()
     main = _prepare(inbox)
     ensure_all_tab(main)
     result = UnreadResult()
@@ -391,6 +403,9 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
         while len(result.exported) + len(result.export_failures) < max_rooms:
             if max_seconds is not None and time.monotonic() - started >= max_seconds:
                 result.aborted = "시간 제한에 도달"
+                break
+            if control.should_stop():
+                result.aborted = STOP_REASON
                 break
             _go_top(main)
             _park_mouse(main)
@@ -411,6 +426,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                 if abort:
                     result.aborted = abort
                     break
+            control.update("안읽은 방 읽기", exported=len(result.exported), failures=len(result.export_failures), rounds=result.rounds)
             if len(result.exported) % 10 == 0 and result.exported:
                 log(f"  안읽음 {len(result.exported)}개 처리")
     finally:
@@ -421,13 +437,18 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
     return result
 
 
-def retry_and_export(inbox: Path, titles: list[str], log=print) -> RetryResult:
+def retry_and_export(inbox: Path, titles: list[str], log=print, control: RunControl | None = None) -> RetryResult:
     """방 이름을 검색창에 입력하고 결과 중 제목이 정확히 같은 방을 열어 내보낸다(방을 하나씩 다시 찾는 용도).
     그런 방이 없으면 저장하지 않고 '못 찾음'으로 남긴다. 사용자가 읽기를 승인했을 때만 호출한다."""
+    control = control or RunControl()
     main = _prepare(inbox)
     result = RetryResult()
     streak = FailureStreak()
     for i, title in enumerate(titles, 1):
+        if control.should_stop():
+            result.aborted = STOP_REASON
+            break
+        control.update("실패한 방 다시 시도", done=i - 1, total=len(titles), current=title)
         ensure_all_tab(main)  # 열려 있는 검색창도 닫는다
         _click(main, CLICK_SEARCH_ICON)
         keyboard.send_keys(_escape_keys(title), with_spaces=True, pause=0.05)

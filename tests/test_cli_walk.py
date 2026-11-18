@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from kakaotalk_archive import cli
+from kakaotalk_archive.control import request_stop
 
 
 @dataclass
@@ -40,15 +41,18 @@ def run(tmp_path, monkeypatch):
     class UiError(RuntimeError):
         pass
 
-    def walk_and_export(inbox, limit=None, log=print, max_seconds=None, stop_rule=None):
+    def walk_and_export(inbox, limit=None, log=print, max_seconds=None, stop_rule=None, control=None):
         calls["walk"].append(stop_rule)
+        if behavior.get("press_stop"):  # 사용자가 순회 도중 멈춤을 요청한 상황
+            request_stop(control.archive)
+            assert control.should_stop()
         return behavior["walk"]
 
-    def read_unread_and_export(inbox, log=print, max_seconds=None, max_rooms=1000):
+    def read_unread_and_export(inbox, log=print, max_seconds=None, max_rooms=1000, control=None):
         calls["unread"].append(True)
         return behavior["unread"]
 
-    def retry_and_export(inbox, titles, log=print):
+    def retry_and_export(inbox, titles, log=print, control=None):
         calls["retry"] = titles
         return types.SimpleNamespace(exported=[], not_found=["B"], failed=[], aborted="")
 
@@ -112,6 +116,17 @@ def test_unread_flows(run, capsys):
 
     behavior["unread"] = FakeUnread(emptied=False, aborted="연속 실패")
     assert go("--only-unread") == 2
+
+
+def test_user_stop_skips_unread_phase_keeps_saved_exports_and_leaves_the_baseline(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(finished=False, aborted="사용자가 멈춤")
+    behavior["press_stop"] = True
+    assert go("--read-unread") == 2
+    assert not calls["unread"]  # 멈춘 뒤에는 안읽은 방을 열지 않는다
+    assert not (archive / "walk_state.json").exists()  # 끝까지 보지 않았으므로 기준 시각을 옮기지 않는다
+    progress = json.loads((archive / "progress.json").read_text(encoding="utf-8"))
+    assert progress["state"] == "finished" and progress["exitCode"] == 2
 
 
 def test_retry_failed_searches_only_recorded_names_and_keeps_unfound_ones(run):
