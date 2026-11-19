@@ -38,7 +38,6 @@ class Choice:
     value: str
     label: str
     flags: tuple[str, ...] = ()  # 이 값을 고르면 명령에 붙는 옵션
-    warn: str = ""  # 비어 있지 않으면 선택지 옆에 이 주의 문구를 강조해 보인다
 
 
 @dataclass(frozen=True)
@@ -209,7 +208,7 @@ def public_view(defaults: dict[str, object] | None = None) -> dict:
                 "min": o.minimum, "max": o.maximum, "primary": o.primary, "warn": o.warn,
                 "showWhen": {"key": o.show_when[0], "value": o.show_when[1]} if o.show_when else None,
                 "presets": [{"label": n, "days": d} for n, d in o.presets], "lastRange": o.last_range,
-                "choices": [{"value": c.value, "label": c.label, "warn": c.warn} for c in o.choices]}
+                "choices": [{"value": c.value, "label": c.label} for c in o.choices]}
 
     return {"groups": [{"id": g, "title": t} for g, t in GROUPS],
             "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],

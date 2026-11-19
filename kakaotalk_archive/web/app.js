@@ -137,7 +137,7 @@ function field(feature, o, planned) {
   if (o.kind === "flag") control = choice(h("input", { type: "checkbox", id, checked: o.default === true, disabled: planned }), o.label, o.warn);
   else if (radios) {
     control = h("div", { class: "choices", id, role: "radiogroup" }, o.choices.map((c, i) =>
-      choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default, disabled: planned }), c.label, c.warn)));
+      choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default, disabled: planned }), c.label)));
   } else if (o.kind === "choice" || o.kind === "room") {
     const options = o.kind === "room" ? [{ value: "", label: "방을 고르세요" }] : o.choices;
     control = h("select", { id, disabled: planned }, options.map((c) => h("option", { value: c.value, text: c.label, selected: c.value === o.default })));

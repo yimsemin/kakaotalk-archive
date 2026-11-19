@@ -23,6 +23,7 @@ from .features import FeatureError, build_argv, get_feature, public_view, settin
 from .jobs import JobBusy, JobRunner
 from .jsonio import read_json
 from .naming import is_local_id
+from .store import load_index
 
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
@@ -71,8 +72,7 @@ def collect_data_stats(archive: Path) -> dict:
         last = max(last, info.get("lastDate") or "")
         last_backup = max(last_backup, info.get("lastBackupAt") or "")
         text_bytes += sum(p.stat().st_size for p in (directory / "messages").glob("*.txt"))
-        index = read_json(directory / "attachments.json")
-        for kind, records in (("files", index.get("files", {})), ("media", index.get("media", {}))):
+        for kind, records in load_index(directory).items():
             for rec in records.values():
                 trashed += "trashedAt" in rec
                 bucket = "file" if kind == "files" else "video" if Path(rec["name"]).suffix.lower() in VIDEO_EXTENSIONS else "photo"

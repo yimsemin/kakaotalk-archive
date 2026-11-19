@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .clock import now_iso
 from .jsonio import read_json, write_json
 
 MARGIN = timedelta(minutes=2)  # 메시지 시각이 분 단위라 기준 시각 근처는 새 메시지로 보고 연다
@@ -76,7 +77,7 @@ def record_run_start(archive: Path, range_start) -> None:
     state = load_state(archive)
     state.pop("failed", None)  # 예전 형식(방 이름·행 번호 목록)
     previous = state.get("lastRun", {})
-    state["lastRun"] = {"startedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+    state["lastRun"] = {"startedAt": now_iso(),
                         "rangeStart": previous.get("rangeStart") if range_start is KEEP else range_start,
                         "stopped": False, "failed": [], "unopened": 0}
     write_json(archive / "walk_state.json", state)

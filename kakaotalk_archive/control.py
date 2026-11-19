@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import sys
 import threading
-from datetime import datetime
 from pathlib import Path
 
+from .clock import now_iso
 from .jsonio import write_json
 
 STOP_KEY = "F9"
@@ -38,7 +38,7 @@ class RunControl:
         if archive is None:
             return
         (archive / STOP_FILE).unlink(missing_ok=True)  # 지난 실행이 남긴 신호로 바로 멈추지 않게 한다
-        self._data = {"command": command, "state": "running", "phase": "", "startedAt": _now(), "stopKey": STOP_KEY, "stopped": False}
+        self._data = {"command": command, "state": "running", "phase": "", "startedAt": now_iso(), "stopKey": STOP_KEY, "stopped": False}
         self._write()
         if poll_key and sys.platform == "win32":
             threading.Thread(target=self._watch_key, daemon=True).start()
@@ -49,7 +49,7 @@ class RunControl:
                 self._key_hit.set()
 
     def _write(self) -> None:
-        self._data["updatedAt"] = _now()
+        self._data["updatedAt"] = now_iso()
         try:
             write_json(self.archive / PROGRESS_FILE, self._data)
         except OSError:  # 대시보드가 같은 순간에 파일을 읽고 있으면 바꿔치기가 실패할 수 있다. 진행 기록은 다음 갱신에 다시 쓴다
@@ -86,10 +86,6 @@ class RunControl:
         self._done.set()
         (self.archive / STOP_FILE).unlink(missing_ok=True)
         self.update(state="finished", exitCode=exit_code, **({"outcome": {"kind": outcome[0], "text": outcome[1]}} if outcome else {}))
-
-
-def _now() -> str:
-    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def request_stop(archive: Path) -> None:
