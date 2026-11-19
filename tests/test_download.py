@@ -118,7 +118,9 @@ def test_download_room_saves_verifies_and_resumes(tmp_path):
     assert (again.downloaded, again.skipped) == (0, 2)
     assert path.stat().st_mtime == 1700000000  # 이미 받은 파일도 바로잡는다
 
-    (folder / "files" / rec["name"]).unlink()  # 파일이 사라지면 다시 받는다
+    path.write_bytes(b"he")  # 크기가 다르면 다시 받는다
+    assert [i["id"] for i in pending(items, index, folder / "files")] == ["1"]
+    path.unlink()  # 파일이 사라지면 다시 받는다
     assert [i["id"] for i in pending(items, index, folder / "files")] == ["1"]
 
 
@@ -193,16 +195,18 @@ def test_workers_download_concurrently_but_never_more_than_limit(tmp_path):
 
 def test_rate_limit_stops_all_workers(tmp_path, monkeypatch):
     monkeypatch.setattr("kakaotalk_archive.download.RETRY_WAITS", (0, 0, 0))
-    started = []
+    started = set()
 
     async def get(url):
-        started.append(url)
-        return Resp(429)
+        started.add(url)
+        if url.endswith("/1"):
+            return Resp(429)
+        await asyncio.sleep(0.01)
+        return Resp(200, b"abc")
 
-    items = [item(i) for i in range(1, 30)]
     with pytest.raises(RateLimited):
-        asyncio.run(download_room(wrap(get), tmp_path, ROOM, "FILE", items, log=quiet, workers=5))
-    assert len(started) < 29 * 4  # 한 작업자의 429 이후 나머지도 새 항목을 시작하지 않는다
+        asyncio.run(download_room(wrap(get), tmp_path, ROOM, "FILE", [item(i) for i in range(1, 31)], log=quiet, workers=5))
+    assert len(started) < 30  # 한 작업자가 429로 멈추면 나머지도 새 항목을 시작하지 않는다
 
 
 def test_sync_decision_skips_unchanged_checks_changed_and_fully_checks_unknown():
@@ -214,3 +218,48 @@ def test_sync_decision_skips_unchanged_checks_changed_and_fully_checks_unknown()
     assert sync_decision(sig, {"count": 5, "size": 101}, False) == "quick"  # 같은 개수라도 용량이 달라지면 확인한다
     assert sync_decision(None, sig, False) == "full"  # 첫 실행·중단 뒤에는 전체로 점검한다
     assert sync_decision(sig, sig, True) == "full"  # 전체 점검 요청
+
+
+def test_room_with_failed_downloads_is_not_marked_checked_and_is_retried(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from kakaotalk_archive import download as dl
+    from kakaotalk_archive.config import Policy
+
+    chat = {"hashedChatId": "rid", "chatId": "c", "title": "방", "chatType": "MultiChat", "count": 1, "size": 3, "joined": True}
+
+    class Page:
+        async def evaluate(self, js, arg=None):
+            return "UA"
+
+    class Ctx:
+        async def cookies(self, url):
+            return []
+
+    @asynccontextmanager
+    async def session(profile, headed, log):
+        yield Ctx(), Page()
+
+    async def lists(page):
+        return {"FILE": {"items": [chat]}, "MEDIA": {"items": []}}
+
+    async def items(page, kind, chat, pause_ms, direction="ASC", known=None):
+        return {"status": 200, "items": [item(1)]}
+
+    server = {"status": 404}
+
+    def stream(url, dest, cookie, user_agent):
+        if server["status"] != 200:
+            return Fetched(server["status"])
+        dest.write_bytes(b"abc")
+        return Fetched(200, {}, 3, hashlib.sha256(b"abc").hexdigest())
+
+    for name, fake in (("open_session", session), ("fetch_chat_lists", lists), ("list_items", items), ("_stream", stream)):
+        monkeypatch.setattr(dl, name, fake)
+    run = lambda: asyncio.run(dl.run_download(None, tmp_path, None, Policy(), None, False, False, log=quiet, delay=0))  # noqa: E731
+
+    assert len(run().failed) == 1 and not (tmp_path / "sync_state.json").exists()  # 실패한 방은 '확인함'으로 기록하지 않는다
+    server["status"] = 200
+    second = run()
+    assert (second.downloaded, second.failed) == (1, [])
+    assert run().rooms_unchanged == 1  # 끝까지 잘 받은 뒤에는 바뀌지 않은 방을 다시 조회하지 않는다

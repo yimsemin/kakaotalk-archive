@@ -1,9 +1,12 @@
 """사용자 설정(config.local.toml). 알 수 없는 키·잘못된 값은 조용히 넘기지 않고 오류로 알린다. 예시는 config.example.toml."""
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .jsonio import write_text
 
 _SECTIONS = {"backup": {"mode", "exclude", "allow"}, "match": None, "walk": {"pinned_rows"}, "cleanup": {"allow"}}  # None: 키가 자유로운 표
 
@@ -60,3 +63,34 @@ def load_policy(path: Path) -> Policy:
     if not isinstance(pinned, int) or isinstance(pinned, bool) or pinned < 0:
         raise ConfigError(f"{path}: [walk] pinned_rows는 0 이상의 정수여야 합니다")
     return Policy(mode, _id_list(backup, "exclude", "[backup]"), _id_list(backup, "allow", "[backup]"), dict(match), pinned, _id_list(cleanup, "allow", "[cleanup]"))
+
+
+_WALK_HEADER = re.compile(r"^\s*\[walk\]\s*(#.*)?$")
+_ANY_HEADER = re.compile(r"^\s*\[")
+_PINNED_LINE = re.compile(r"^(\s*pinned_rows\s*=\s*)\d+(.*)$")
+
+
+def save_pinned_rows(path: Path, value: int) -> None:
+    """설정 파일의 [walk] pinned_rows를 바꾼다. 같은 줄의 주석과 다른 항목은 그대로 두고, 없으면 만든다. 결과가 올바른 설정이 아니면 쓰지 않고 오류로 알린다."""
+    old = path.read_text(encoding="utf-8") if path.exists() else ""
+    lines = old.splitlines()
+    header = next((i for i, line in enumerate(lines) if _WALK_HEADER.match(line)), None)
+    if header is None:
+        lines += ([""] if lines else []) + ["[walk]", f"pinned_rows = {value}"]
+    else:
+        end = next((i for i in range(header + 1, len(lines)) if _ANY_HEADER.match(lines[i])), len(lines))
+        found = next((i for i in range(header + 1, end) if _PINNED_LINE.match(lines[i])), None)
+        if found is None:
+            lines.insert(header + 1, f"pinned_rows = {value}")
+        else:
+            lines[found] = _PINNED_LINE.sub(rf"\g<1>{value}\g<2>", lines[found])
+    text = "\n".join(lines) + "\n"
+    try:
+        saved = tomllib.loads(text).get("walk", {}).get("pinned_rows")
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}를 고칠 수 없습니다(형식 오류: {exc}). 파일을 직접 확인하세요") from exc
+    if saved != value:
+        raise ConfigError(f"{path}의 [walk] pinned_rows를 자동으로 바꿀 수 없습니다. 파일을 직접 고치세요")
+    if text != old:
+        write_text(path, text)
+

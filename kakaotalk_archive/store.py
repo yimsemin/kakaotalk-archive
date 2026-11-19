@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import shutil
-from datetime import datetime
 from pathlib import Path
 
-from .jsonio import write_json, write_text
+from .clock import now_iso
+from .jsonio import read_json, write_json, write_text
 from .matcher import CloudRoom
 from .naming import folder_name
 from .parser import Export, merge, parse_export, render_months
@@ -18,6 +18,18 @@ def room_dir(root: Path, room: CloudRoom) -> Path:
         if old.is_dir() and old != want:
             old.rename(want)
     return want
+
+
+ATTACHMENTS_FILE = "attachments.json"  # 방 폴더의 받은 첨부 기록: {"files": {항목 ID: 기록}, "media": {...}}
+
+
+def load_index(directory: Path) -> dict:
+    index = read_json(directory / ATTACHMENTS_FILE)
+    return {"files": index.get("files", {}), "media": index.get("media", {})}
+
+
+def save_index(directory: Path, index: dict) -> None:
+    write_json(directory / ATTACHMENTS_FILE, index, indent=1)
 
 
 def load_existing(directory: Path) -> Export:
@@ -52,7 +64,7 @@ def save_room(root: Path, room: CloudRoom, new: Export, evidence: str, reason: s
         "messageCount": merged.message_count,
         "firstDate": span[0] if span else None,
         "lastDate": span[1] if span else None,
-        "lastBackupAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "lastBackupAt": now_iso(),
     })
     if adopted:  # 합친 내용이 모두 들어간 것을 디스크에서 다시 읽어 확인한 뒤에만 지운다
         on_disk = load_existing(directory).message_count

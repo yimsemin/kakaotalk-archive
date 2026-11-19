@@ -1,4 +1,4 @@
-"""카카오톡 없이 합성 화면 이미지로 화면 읽기 함수(선택 띠·안읽음 배지·지문)를 시험한다."""
+"""카카오톡 없이 합성 화면 이미지로 화면 읽기 함수(선택 띠·안읽음 배지·지문)와 내보내기 결과 집계를 시험한다."""
 import pytest
 
 pytest.importorskip("pywinauto")
@@ -27,6 +27,12 @@ def test_selected_band_is_the_first_gray_stretch_at_the_right_edge():
     assert ui._selected_band(screen()) is None
 
 
+def test_thin_gray_lines_are_not_a_selected_band():
+    """안읽음 탭이 비면 화면 아래 광고 영역의 경계선(회색 1px)만 남는다. 이것을 선택 띠로 읽으면 빈 탭에서 방을 계속 열려고 시도한다."""
+    assert ui._selected_band(screen((793, 793))) is None
+    assert ui._selected_band(screen((793, 793), (200, 269))) == (200, 269)  # 진짜 띠(약 70px)는 그대로
+
+
 def test_unread_badge_is_found_only_inside_the_selected_band():
     band = (200, 239)
     assert ui._is_unread(screen(band, badge_at=210), band)
@@ -43,5 +49,9 @@ def test_fingerprint_changes_with_the_row_content_not_its_position():
     assert fp(a, (200, 239)) != fp(other, (200, 239))
 
 
-def test_search_text_escapes_sendkeys_special_characters():
-    assert ui._escape_keys("a+b(c){d}") == "a{+}b{(}c{)}{{}d{}}"
+def test_export_failures_are_counted_by_kind_and_the_unopened_cause_is_logged():
+    result, log = ui.WalkResult(), []
+    result.record_failure("방", "", "목록 3번째 행", log.append)  # 방은 열었지만 저장하지 못함
+    result.record_failure("", "방 창 0개 열려 있음", "목록 4번째 행", log.append)  # 방 창이 열리지 않음(이름을 알 수 없음)
+    assert (result.export_failures, result.unopened, result.failures) == (["방"], 1, 2)
+    assert "방 창 0개 열려 있음" in log[-1]

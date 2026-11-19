@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{TOKEN}}">
+<title>KakaoTalk Archive</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="offline" class="callout callout--danger" role="alert" hidden>
+  연결이 끊겼습니다. 검은 창(터미널)이 닫힌 것 같습니다. 다시 쓰려면 <code>KakaoTalk-Archive.cmd</code>를 실행하세요.
+</div>
+<main>
+  <header>
+    <h1>KakaoTalk Archive</h1>
+    <p class="muted">카카오톡 대화와 톡클라우드 첨부파일을 백업합니다.</p>
+  </header>
+
+  <aside class="callout callout--warn" aria-label="사용 전 안내">
+    <strong>사용 전에 확인하세요</strong>
+    <ul>
+      <li><b>있는 그대로(as-is)</b> 제공되는 비공식 도구이며, 어떤 보증도 하지 않습니다.</li>
+      <li>백업 누락·데이터 손실·계정 제한 등 <b>사용 결과의 책임은 사용자에게</b> 있습니다.</li>
+      <li>카카오톡 자동 조작은 <b>이용약관에 어긋날 수 있습니다.</b></li>
+      <li>중요한 자료는 별도로 직접 보관하세요.</li>
+    </ul>
+  </aside>
+
+  <section id="job" class="card job" hidden aria-live="polite"></section>
+
+  <section aria-labelledby="h-status">
+    <div class="row section-head">
+      <h2 id="h-status">현황</h2>
+      <button id="open-archive" type="button" class="btn btn--ghost">백업 폴더 열기</button>
+    </div>
+    <div id="status"><p class="muted">불러오는 중…</p></div>
+  </section>
+
+  <section aria-labelledby="h-work">
+    <h2 id="h-work">작업</h2>
+    <div id="tabs" class="tabs" role="tablist" aria-label="기능"></div>
+    <div id="panels"></div>
+  </section>
+
+  <footer>
+    <span class="muted">끝내려면 [종료]를 누르거나 검은 창을 닫으세요.</span>
+    <button id="quit" type="button" class="btn btn--ghost">종료</button>
+  </footer>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

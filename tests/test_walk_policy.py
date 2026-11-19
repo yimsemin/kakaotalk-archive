@@ -74,19 +74,18 @@ def test_stop_rule_ignores_pinned_rows_and_unknown_times_and_full_mode():
 
 
 def test_record_pass_updates_only_for_completed_and_deep_enough_passes(tmp_path):
-    state = {}
     start = datetime(2026, 11, 12, 12, 0)
-    assert record_pass(tmp_path, state, start, completed=False, full=False, since=None) is False
+    assert record_pass(tmp_path, start, completed=False, full=False, since=None) is False
     assert not (tmp_path / "walk_state.json").exists()
-    assert record_pass(tmp_path, state, start, completed=True, full=False, since=None) is True
+    assert record_pass(tmp_path, start, completed=True, full=False, since=None) is True
     assert covered_through(load_state(tmp_path)) == start
 
     later = datetime(2026, 11, 13, 12, 0)
     shallow = datetime(2026, 11, 12, 18, 0)  # 기준 시각보다 얕게 내려간 기간 지정은 기준 시각을 옮기지 못한다
-    assert record_pass(tmp_path, state, later, completed=True, full=False, since=shallow) is False
+    assert record_pass(tmp_path, later, completed=True, full=False, since=shallow) is False
     assert covered_through(load_state(tmp_path)) == start
     deep = datetime(2026, 11, 1)
-    assert record_pass(tmp_path, state, later, completed=True, full=False, since=deep) is True
+    assert record_pass(tmp_path, later, completed=True, full=False, since=deep) is True
     assert covered_through(load_state(tmp_path)) == later
 
 

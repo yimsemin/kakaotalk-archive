@@ -9,13 +9,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
-from .cloud import API, JS_GET, AuthError, CloudError, fetch_chat_lists, find_dicts, list_items, open_session
+from .clock import now_iso
+from .cloud import API, AuthError, CloudError, fetch_chat_lists, find_dicts, list_items, open_session
 from .config import Policy
-from .download import VERTICALS, load_index, save_index
+from .download import VERTICALS
 from .jsonio import write_json
+from .store import load_index, save_index
 from .verify import file_hash
 
 TRASH_URL = f"{API}/trashcan"
@@ -130,7 +131,7 @@ async def trash_candidates(page, plan: Plan, log=print, pause: float = 1.0) -> l
 
 def mark_trashed(directory: Path, done: list[Candidate]) -> None:
     index = load_index(directory)
-    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    now = now_iso()
     for c in done:
         index[VERTICALS[c.kind]][c.id]["trashedAt"] = now
     save_index(directory, index)

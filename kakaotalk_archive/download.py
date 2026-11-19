@@ -22,7 +22,7 @@ from .config import Policy
 from .jsonio import read_json, write_json
 from .matcher import BACKUP_TYPES, CloudRoom
 from .naming import attachment_name
-from .store import room_dir
+from .store import load_index, room_dir, save_index
 
 VERTICALS = {"FILE": "files", "MEDIA": "media"}  # 톡클라우드 종류 → 방 폴더 안의 폴더 이름
 RETRY_WAITS = (2, 5, 15)  # 429·5xx·네트워크 오류 때 재시도 간격(초)
@@ -151,15 +151,6 @@ async def fetch_with_retry(download, url: str, dest: Path, sleep=asyncio.sleep, 
     if limited:
         raise RateLimited("서버가 요청 제한(429)을 계속 돌려줘 멈춥니다. 시간을 두고 다시 실행하면 이어받습니다")
     raise RuntimeError(last or "다운로드 실패")
-
-
-def load_index(directory: Path) -> dict:
-    index = read_json(directory / "attachments.json")
-    return {"files": index.get("files", {}), "media": index.get("media", {})}
-
-
-def save_index(directory: Path, index: dict) -> None:
-    write_json(directory / "attachments.json", index, indent=1)
 
 
 def stamp_mtime(path: Path, created_ms: int | str) -> None:

@@ -1,0 +1,277 @@
+"""웹 대시보드 서버. 이 프로세스(터미널 창)가 켜져 있는 동안만 동작하고, 창을 닫으면 함께 꺼진다.
+
+127.0.0.1에서만 받고, 화면이 보내는 요청에는 실행 때마다 새로 만드는 토큰이 있어야 한다(다른 웹페이지가 몰래 작업을 시키지 못하게).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .config import ConfigError, load_policy, save_pinned_rows
+from .control import STOP_KEY
+from .features import FeatureError, build_argv, get_feature, public_view, setting_values
+from .jobs import JobBusy, JobRunner
+from .jsonio import read_json
+from .naming import is_local_id
+from .store import load_index
+
+WEB = Path(__file__).parent / "web"
+STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+MAX_BODY = 64 * 1024
+LOG_DIR = Path(__file__).resolve().parent.parent / "logs"  # 실행 로그 파일(프로젝트 폴더 안, git 제외)
+STATS_TTL = 60  # 집계는 방 수만큼 파일을 읽어 오래 걸리므로 이 시간(초)마다만 다시 한다
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".3gp", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}  # 미디어 중 이 확장자는 동영상, 나머지는 사진
+_VERIFY_LINE = re.compile(r"방 (\d+)개: 일치 (\d+), 의심 (\d+), 판정 불가 (\d+)")
+
+
+def _mtime(path: Path) -> str | None:
+    return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds") if path.exists() else None
+
+
+def _verify_counts(path: Path) -> dict | None:
+    """verify.md 머리의 방 수·일치·의심·판정 불가. 파일이 없거나 형식이 다르면 None."""
+    try:
+        hit = _VERIFY_LINE.search(path.read_text(encoding="utf-8")[:600])
+    except OSError:
+        return None
+    return dict(zip(("rooms", "ok", "suspect", "undecidable"), map(int, hit.groups()))) if hit else None
+
+
+def collect_status(archive: Path) -> dict:
+    """작업별 상태(빠르게 읽는 것만). 파일이 없으면 해당 값은 None이다."""
+    state = read_json(archive / "walk_state.json")
+    inbox, last = archive / "_inbox", state.get("lastRun")
+    return {"archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"),
+            "lastRun": {"rangeStart": last.get("rangeStart"), "stopped": last.get("stopped", False), "failed": len(last.get("failed", [])) + last.get("unopened", 0)} if last else None,
+            "pendingExports": len(list(inbox.glob("*.txt"))) if inbox.exists() else 0,
+            "snapshotAt": _mtime(archive / "cloud_snapshot.json"), "syncAt": _mtime(archive / "sync_state.json"),
+            "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / "verify.md")}
+
+
+def collect_data_stats(archive: Path) -> dict:
+    """백업 폴더에 실제로 저장된 데이터의 양. 방마다 파일을 읽으므로 오래 걸릴 수 있다(읽기만 한다)."""
+    rooms = local_rooms = messages = text_bytes = trashed = 0
+    first = last = last_backup = ""
+    kinds = {"photo": [0, 0], "video": [0, 0], "file": [0, 0]}  # [개수, 바이트]
+    for manifest in archive.glob("*/manifest.json"):
+        info, directory = read_json(manifest), manifest.parent
+        rooms += 1
+        local_rooms += is_local_id(info.get("id", ""))
+        messages += info.get("messageCount", 0)
+        first = min(filter(None, (first, info.get("firstDate") or "")), default="")
+        last = max(last, info.get("lastDate") or "")
+        last_backup = max(last_backup, info.get("lastBackupAt") or "")
+        text_bytes += sum(p.stat().st_size for p in (directory / "messages").glob("*.txt"))
+        for kind, records in load_index(directory).items():
+            for rec in records.values():
+                trashed += "trashedAt" in rec
+                bucket = "file" if kind == "files" else "video" if Path(rec["name"]).suffix.lower() in VIDEO_EXTENSIONS else "photo"
+                kinds[bucket][0] += 1
+                kinds[bucket][1] += rec.get("size", 0)
+    return {"rooms": rooms, "localRooms": local_rooms, "messages": messages, "textBytes": text_bytes, "firstDate": first or None, "lastDate": last or None,
+            "lastBackupAt": last_backup or None, "trashed": trashed,
+            **{k: {"count": c, "bytes": b} for k, (c, b) in kinds.items()}}
+
+
+class StatsCache:
+    """collect_data_stats를 뒤에서 계산해 두고 화면 요청에는 마지막 결과를 바로 돌려준다(오래되었거나 작업이 끝났으면 다시 계산)."""
+
+    def __init__(self, archive: Path, ttl: float = STATS_TTL) -> None:
+        self.archive, self.ttl = archive, ttl
+        self._lock = threading.Lock()
+        self._value: dict | None = None
+        self._at = 0.0
+        self._busy = False
+
+    def get(self, job_ended_at: float | None = None) -> dict:
+        with self._lock:
+            stale = self._value is None or time.time() - self._at > self.ttl or (job_ended_at is not None and job_ended_at > self._at)
+            if stale and not self._busy:
+                self._busy = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+            return self._value or {"computing": True}
+
+    def _refresh(self) -> None:
+        started = time.time()
+        try:
+            value = collect_data_stats(self.archive)
+        except (OSError, ValueError):  # 쓰는 도중인 파일을 읽었으면 이번 집계는 건너뛰고 다음에 다시 한다
+            value = None
+        with self._lock:
+            if value is not None:
+                self._value, self._at = value, started
+            self._busy = False
+
+
+def open_folder(path: Path) -> None:
+    """파일 탐색기로 폴더를 연다."""
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=False)
+
+
+class Dashboard:
+    def __init__(self, archive: Path, config: Path) -> None:
+        self.archive, self.config = archive, config
+        self.token = secrets.token_urlsafe(24)
+        self.runner = JobRunner(archive, LOG_DIR)
+        self.stats = StatsCache(archive)
+        self.opener = open_folder
+        self.quit_event = threading.Event()
+
+    def features_view(self) -> dict:
+        try:
+            pinned = load_policy(self.config).pinned_rows
+        except ConfigError:
+            pinned = 0  # 설정 파일이 잘못되어 있으면 작업을 실행할 때 안내가 나온다
+        return public_view({"pinned_rows": pinned}) | {"stopKey": STOP_KEY}
+
+    def state(self) -> dict:
+        job = self.runner.snapshot()
+        return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "job": job}
+
+    def open_archive(self) -> None:
+        if not self.archive.is_dir():
+            raise FeatureError("백업 폴더가 아직 없습니다. 먼저 대화를 내보내세요.")
+        self.opener(self.archive)  # 열 위치는 서버가 정한 백업 폴더뿐이다(화면이 경로를 정하지 못한다)
+
+    def start_job(self, body: dict) -> None:
+        feature = get_feature(str(body.get("feature", "")))
+        values = body.get("values", {})
+        if not isinstance(values, dict):
+            raise FeatureError("설정 형식이 올바르지 않습니다")
+        argv = build_argv(feature, values)
+        if feature.notice and body.get("confirmed") is not True:
+            raise FeatureError("실행 전 안내를 읽고 확인에 체크하세요")
+        if self.runner.running():
+            raise JobBusy("다른 작업이 실행 중입니다. 끝나거나 멈춘 뒤에 실행하세요.")
+        try:
+            if (pinned := setting_values(feature, values).get("pinned_rows")) is not None:
+                save_pinned_rows(self.config, pinned)  # 화면에서 입력한 설정은 설정 파일에 저장해 다음에도 쓴다
+        except ConfigError as exc:
+            raise FeatureError(str(exc)) from exc
+        command = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "--config", str(self.config), *argv]
+        followup = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "verify"] if feature.verify_after else None
+        self.runner.start(feature.id, feature.title, command, feature.graceful_stop, followup)
+
+    def make_handler(self):
+        dash = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:  # 터미널 창을 요청 기록으로 어지럽히지 않는다
+                pass
+
+            def _send(self, code: int, payload: bytes, content_type: str) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def _json(self, code: int, data: dict) -> None:
+                self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
+
+            def _guard(self, api: bool) -> bool:
+                port = self.server.server_address[1]
+                if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):  # 다른 이름으로 접근(DNS 리바인딩)을 막는다
+                    self._json(403, {"error": "허용되지 않은 접근입니다"})
+                    return False
+                if api and not secrets.compare_digest(self.headers.get("X-Token", ""), dash.token):
+                    self._json(403, {"error": "화면이 낡았습니다. 브라우저에서 새로고침하세요"})
+                    return False
+                return True
+
+            def do_GET(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if path in STATIC:
+                    if self._guard(False):
+                        name, ctype = STATIC[path]
+                        text = (WEB / name).read_text(encoding="utf-8")
+                        if name == "index.html":  # 토큰은 첫 화면에만 넣는다(다른 사이트가 스크립트로 가져가도 보이지 않게)
+                            text = text.replace("{{TOKEN}}", dash.token)
+                        self._send(200, text.encode("utf-8"), ctype)
+                elif path in ("/api/features", "/api/state"):
+                    if self._guard(True):
+                        self._json(200, dash.features_view() if path == "/api/features" else dash.state())
+                else:
+                    self._json(404, {"error": "없는 주소입니다"})
+
+            def do_POST(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if not self._guard(True):
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > MAX_BODY:
+                    return self._json(413, {"error": "요청이 너무 큽니다"})
+                try:
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except ValueError:
+                    return self._json(400, {"error": "요청 형식이 올바르지 않습니다"})
+                try:
+                    if path == "/api/run":
+                        dash.start_job(body)
+                    elif path == "/api/stop":
+                        dash.runner.stop(force=body.get("force") is True)
+                    elif path == "/api/open":
+                        dash.open_archive()
+                    elif path == "/api/quit":
+                        if dash.runner.running():
+                            raise JobBusy("작업이 실행 중입니다. 먼저 멈춘 뒤 종료하세요.")
+                        dash.quit_event.set()
+                    else:
+                        return self._json(404, {"error": "없는 주소입니다"})
+                except (FeatureError, JobBusy) as exc:
+                    return self._json(409 if isinstance(exc, JobBusy) else 400, {"error": str(exc)})
+                self._json(200, dash.state())
+
+        return Handler
+
+
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = False  # Windows에서는 켜 두면 이미 쓰는 포트에도 겹쳐 열리므로 끈다
+
+
+def _bind(dash: Dashboard, port: int) -> ThreadingHTTPServer:
+    for candidate in range(port, port + 20):
+        try:
+            return _Server(("127.0.0.1", candidate), dash.make_handler())
+        except OSError:
+            continue
+    raise SystemExit(f"사용할 수 있는 포트를 찾지 못했습니다({port}~{port + 19}). 다른 대시보드가 켜져 있는지 확인하세요.")
+
+
+def serve(archive: Path, config: Path, port: int = 8765, open_browser: bool = True) -> int:
+    dash = Dashboard(archive, config)
+    server = _bind(dash, port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    bar = "=" * 60
+    print(f"{bar}\n KakaoTalk Archive가 켜졌습니다.\n 주소: {url}\n"
+          f" 이 창이 켜져 있는 동안만 대시보드가 동작합니다.\n 끝내려면 이 창을 닫으세요. (또는 Ctrl+C)\n{bar}", flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        while not dash.quit_event.wait(0.5):  # 시간 제한을 두어야 Windows에서 Ctrl+C가 먹는다
+            pass
+        time.sleep(0.5)  # 종료 요청에 대한 응답이 화면에 도착한 뒤 끈다
+        print("대시보드를 종료합니다.")
+    except KeyboardInterrupt:
+        print("\n대시보드를 종료합니다.")
+    finally:
+        dash.runner.shutdown()
+        server.shutdown()
+    return 0

@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .jsonio import read_json, write_text
+from .store import load_index
 
 
 def _cell(text: str) -> str:
@@ -16,7 +17,7 @@ def build_index(root: Path) -> int:
     rows = []
     for manifest in root.glob("*/manifest.json"):
         m = read_json(manifest)
-        attachments = sum(len(v) for v in read_json(manifest.parent / "attachments.json").values())
+        attachments = sum(len(v) for v in load_index(manifest.parent).values())
         rows.append((m.get("lastDate") or "", m, manifest.parent.name, attachments))
     rows.sort(key=lambda r: r[0], reverse=True)
     lines = [

@@ -1,0 +1,26 @@
+@echo off
+rem Keep this file ASCII only. cmd mis-parses non-ASCII bytes and breaks lines.
+rem Korean text lives in scripts\*.txt and is shown with type.
+title KakaoTalk Archive
+cd /d "%~dp0"
+
+set "UVEXE="
+for %%P in (uv.exe) do set "UVEXE=%%~$PATH:P"
+if not defined UVEXE if exist "%USERPROFILE%\.local\bin\uv.exe" set "UVEXE=%USERPROFILE%\.local\bin\uv.exe"
+if not defined UVEXE if exist "%LOCALAPPDATA%\Programs\uv\uv.exe" set "UVEXE=%LOCALAPPDATA%\Programs\uv\uv.exe"
+if not defined UVEXE for /d %%D in ("%APPDATA%\Python\Python3*") do if exist "%%D\Scripts\uv.exe" set "UVEXE=%%D\Scripts\uv.exe"
+if not defined UVEXE for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\Scripts\uv.exe" set "UVEXE=%%D\Scripts\uv.exe"
+if defined UVEXE goto run
+
+chcp 65001 > nul
+type "scripts\uv-missing.txt"
+echo.
+pause
+exit /b 1
+
+:run
+"%UVEXE%" run python -m kakaotalk_archive dashboard
+chcp 65001 > nul
+echo.
+type "scripts\dashboard-stopped.txt"
+pause

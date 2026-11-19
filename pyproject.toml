@@ -13,6 +13,9 @@ dev = [
     "pytest>=9.2.0",
 ]
 
+[tool.uv]
+cache-dir = ".cache/uv"  # 프로젝트 폴더를 지우면 캐시도 함께 지워지게 한다
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

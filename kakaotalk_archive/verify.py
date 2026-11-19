@@ -11,7 +11,7 @@ from pathlib import Path
 from .jsonio import read_json
 from .naming import is_local_id, original_part, split_original
 from .parser import clock_to_hm
-from .store import load_existing
+from .store import ATTACHMENTS_FILE, load_existing, load_index
 
 OK, SUSPECT, UNDECIDABLE = "일치", "의심", "판정 불가"
 _PHOTO = re.compile(r"^사진(?: (\d+)장)?$")
@@ -91,9 +91,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
     if not export.message_count:
         result.undecidable("저장된 메시지 없음")
 
-    index_path = directory / "attachments.json"
-    index = read_json(index_path)
-    stored = {"files": index.get("files", {}), "media": index.get("media", {})}
+    stored = load_index(directory)
 
     # 받은 파일 자체: 있는지, 크기·해시가 기록과 같은지, 서버가 목록과 다른 크기를 준 항목
     for kind, records in stored.items():
@@ -120,7 +118,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
         if want_files or want_media:
             result.undecidable("클라우드에 매칭되지 않은 방이라 내보내기의 첨부·사진을 대조할 수 없음")
         return result
-    if not index_path.exists():
+    if not (directory / ATTACHMENTS_FILE).exists():
         if want_files or want_media:
             result.undecidable("받은 첨부 기록이 없어 내보내기의 첨부·사진을 대조할 수 없음(download 전이거나 클라우드에 없음)")
         return result

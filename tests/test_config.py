@@ -1,6 +1,6 @@
 import pytest
 
-from kakaotalk_archive.config import ConfigError, Policy, load_policy
+from kakaotalk_archive.config import ConfigError, Policy, load_policy, save_pinned_rows
 
 
 def write(tmp_path, text):
@@ -47,3 +47,22 @@ def test_cleanup_allow_is_read_and_validated(tmp_path):
     assert load_policy(write(tmp_path, '[cleanup]\nallow = ["r1"]\n')).cleanup_allow == {"r1"}
     with pytest.raises(ConfigError, match="알 수 없는 키"):
         load_policy(write(tmp_path, '[cleanup]\nallw = ["r1"]\n'))
+
+
+def test_save_pinned_rows_keeps_the_rest_of_the_file_and_creates_what_is_missing(tmp_path):
+    path = tmp_path / "config.toml"
+    save_pinned_rows(path, 2)  # 파일이 없으면 만든다
+    assert load_policy(path).pinned_rows == 2
+
+    path.write_text('[backup]\nmode = "allow"\n\n[walk]\npinned_rows = 0   # 고정한 방\n\n[cleanup]\nallow = ["a"]\n', encoding="utf-8")
+    save_pinned_rows(path, 3)
+    assert path.read_text(encoding="utf-8") == '[backup]\nmode = "allow"\n\n[walk]\npinned_rows = 3   # 고정한 방\n\n[cleanup]\nallow = ["a"]\n'
+
+    path.write_text('[backup]\nmode = "all"\n[walk]\n', encoding="utf-8")  # 섹션만 있고 키가 없을 때
+    save_pinned_rows(path, 1)
+    assert load_policy(path).pinned_rows == 1 and load_policy(path).mode == "all"
+
+    path.write_text("[backup\n", encoding="utf-8")  # 깨진 파일은 덮어쓰지 않는다
+    with pytest.raises(ConfigError):
+        save_pinned_rows(path, 1)
+    assert path.read_text(encoding="utf-8") == "[backup\n"
