@@ -238,6 +238,9 @@ def _set_filter(main, which: str) -> None:
 
 # --- 방 열기·저장·닫기 -----------------------------------------------------------------------
 
+_reused: set[int] = set()  # 이미 열려 있어서 그대로 쓴 방 창(작업 뒤 닫을 때 로그로 알린다)
+
+
 def _foreground_room(main):
     """지금 맨 앞에 있는 방 창(메인 창 제외). 없으면 None."""
     handle = ctypes.windll.user32.GetForegroundWindow()
@@ -258,7 +261,11 @@ def _open_selected(main):
                 return w
         return _foreground_room(main)
 
-    return _wait(room, 4.0)
+    found = _wait(room, 4.0)
+    if found is not None and found.handle in before:
+        _reused.add(found.handle)
+        print("  이미 열려 있던 방 창을 사용합니다(작업 뒤 닫습니다)")
+    return found
 
 
 def _open_failure_note(main) -> str:
@@ -303,9 +310,13 @@ def _recover(main) -> None:
     """남은 저장 대화상자·방 창을 닫고 목록에 포커스를 되돌린다(열기·저장이 실패한 뒤 키 입력이 엉뚱한 곳으로 가지 않게)."""
     for dialog in Desktop(backend="win32").windows(title=SAVE_DIALOG_TITLE):
         _post_close(dialog.handle)
+    closed = 0
     for win in Desktop(backend="uia").windows(class_name=ROOM_CLASS):
         if win.handle != main.handle and win.is_visible():
             _post_close(win.handle)
+            closed += 1
+    if closed:
+        print(f"  열려 있던 방 창 {closed}개를 닫았습니다")
     time.sleep(0.6)
     main.set_focus()
     _focus_list(main)
@@ -315,6 +326,9 @@ def _close(room) -> None:
     _post_close(room.handle)  # 완료 팝업이 있으면 close()가 실패한다
     if not _wait(lambda: not ctypes.windll.user32.IsWindow(room.handle), 5.0):
         raise UiError("방 창을 닫지 못함 (완료 팝업이 남았을 수 있음)")
+    if room.handle in _reused:
+        _reused.discard(room.handle)
+        print("  이미 열려 있던 방 창을 닫았습니다")
 
 
 def _save_and_close(main, room, target: Path) -> bool:
