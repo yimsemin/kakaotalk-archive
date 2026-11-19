@@ -40,33 +40,41 @@ class UiError(RuntimeError):
 
 
 @dataclass
-class WalkResult:
-    rows: int = 0
-    skipped_unread: int = 0
+class ExportResult:
+    """방을 열어 내보낸 결과의 공통 부분."""
+
+    exported: list[Path] = field(default_factory=list)
     export_failures: list[str] = field(default_factory=list)  # 방은 열었지만 저장하지 못한 방의 제목
     unopened: int = 0  # 방을 열지 못해 이름을 알 수 없는 행 수(순서가 바뀌므로 행 번호는 기록하지 않는다)
-    exported: list[Path] = field(default_factory=list)
-    finished: bool = False  # 목록 끝까지 갔는가
-    stopped_by_rule: bool = False  # 지난번 기준 시각 이전의 방이 연달아 나와 멈췄는가
     aborted: str = ""  # 연속 실패 등으로 중단한 이유
 
     @property
     def failures(self) -> int:
         return len(self.export_failures) + self.unopened
 
+    def record_failure(self, title: str, note: str, where: str, log) -> None:
+        """내보내기 실패 하나를 세고 로그에 남긴다. title이 있으면 방은 열었지만 저장하지 못한 것, 없으면 방을 열지 못한 것."""
+        if title:
+            self.export_failures.append(title)
+            log(f"  실패(저장): {where} '{title}' (내보내기 파일을 저장하지 못함)")
+        else:
+            self.unopened += 1
+            log(f"  실패(열기): {where} (기술적 이유로 방 이름은 확인 불가)")
+            log(f"    확인 정보: {note}")
+
 
 @dataclass
-class UnreadResult:
-    exported: list[Path] = field(default_factory=list)
-    export_failures: list[str] = field(default_factory=list)
-    unopened: int = 0
+class WalkResult(ExportResult):
+    rows: int = 0
+    skipped_unread: int = 0
+    finished: bool = False  # 목록 끝까지 갔는가
+    stopped_by_rule: bool = False  # 지난번 기준 시각 이전의 방이 연달아 나와 멈췄는가
+
+
+@dataclass
+class UnreadResult(ExportResult):
     rounds: int = 0  # 안읽음 탭을 위에서부터 처리한 횟수(그 사이 새 대화가 오면 다시 한다)
     emptied: bool = False  # 안읽음 탭이 비었는가
-    aborted: str = ""
-
-    @property
-    def failures(self) -> int:
-        return len(self.export_failures) + self.unopened
 
 
 @dataclass
@@ -418,13 +426,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                         progress()  # 마지막 행도 진행 기록에 넣고 끝낸다
                         break
                 else:
-                    if title:
-                        result.export_failures.append(title)
-                        log(f"  실패(저장): 목록 {result.rows}번째 행 '{title}' (내보내기 파일을 저장하지 못함)")
-                    else:
-                        result.unopened += 1
-                        log(f"  실패(열기): 목록 {result.rows}번째 행 (기술적 이유로 방 이름은 확인 불가)")
-                        log(f"    확인 정보: {note}")
+                    result.record_failure(title, note, f"목록 {result.rows}번째 행", log)
                     if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
                         result.aborted = abort
                         progress()
@@ -476,13 +478,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
             if ok:
                 result.exported.append(target)
             else:
-                if title:
-                    result.export_failures.append(title)
-                    log(f"  실패(저장): 안읽음 {result.rounds}번째 시도 '{title}' (내보내기 파일을 저장하지 못함)")
-                else:
-                    result.unopened += 1
-                    log(f"  실패(열기): 안읽음 {result.rounds}번째 시도 (기술적 이유로 방 이름은 확인 불가)")
-                    log(f"    확인 정보: {note}")
+                result.record_failure(title, note, f"안읽음 {result.rounds}번째 시도", log)
             control.stage("unread", "안읽은 방 읽기", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
             if abort:
                 result.aborted = abort
