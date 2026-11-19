@@ -41,7 +41,3 @@ def test_fingerprint_changes_with_the_row_content_not_its_position():
     fp = lambda img, band: ui._fingerprint(img, band)  # noqa: E731
     assert fp(a, (200, 239)) == fp(same_row_elsewhere, (300, 339))
     assert fp(a, (200, 239)) != fp(other, (200, 239))
-
-
-def test_search_text_escapes_sendkeys_special_characters():
-    assert ui._escape_keys("a+b(c){d}") == "a{+}b{(}c{)}{{}d{}}"

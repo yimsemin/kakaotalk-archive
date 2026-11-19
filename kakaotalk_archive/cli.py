@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .cloud import CloudError
 from .config import ConfigError, Policy, load_policy
-from .control import STOP_KEY, RunControl
+from .control import STOP_KEY, STOP_REASON, RunControl
 from .pipeline import process_inbox
 
 EXIT_OK = 0
@@ -49,7 +49,6 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--full", action="store_true", help="전체 백업: 지난 기준 시각과 상관없이 목록 끝까지 모든 방을 처리한다")
     run.add_argument("--since", help="이 날짜(YYYY-MM-DD)까지만 내려간다. 마지막 메시지가 그보다 오래된 방이 연달아 나오면 멈춘다")
     run.add_argument("--read-unread", action="store_true", help="일반 순회 뒤, 안읽음 탭을 위에서부터 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
-    run.add_argument("--retry-failed", action="store_true", help="순회하지 않고 walk_state.json의 failed에 있는 방을 이름으로 검색해 다시 내보낸다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--inbox-only", action="store_true", help="내보내기만 하고 백업은 갱신하지 않는다(내보낸 파일은 <archive>/_inbox에 남고, 다음 run·process 때 저장된다)")
@@ -106,7 +105,7 @@ def _verify(args) -> int:
 
     report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
     write_text(args.archive / "verify.md", report)
-    print(report)
+    print(report.splitlines()[2].lstrip("- ") + f"\n자세한 내용: {args.archive / 'verify.md'}")  # 방별 내용은 파일에만 쓴다
     return EXIT_PROBLEM if any(r.status == "의심" for r in results) else EXIT_OK
 
 
@@ -134,95 +133,167 @@ def _cleanup(args, policy: Policy) -> int:
     return EXIT_OK
 
 
-def _retry(inbox: Path, state: dict, control: RunControl):
-    from .ui import retry_and_export
-
-    todo = [t for t in state.get("failed", []) if not t.startswith(("행 ", "("))]
-    print(f"실패한 방 {len(todo)}개를 이름으로 검색해 다시 내보냅니다.")
-    retry = retry_and_export(inbox, todo, control=control)
-    print(f"재시도: 내보냄 {len(retry.exported)}, 못 찾음 {len(retry.not_found)}, 저장 실패 {len(retry.failed)}"
-          f"{', 중단: ' + retry.aborted if retry.aborted else ''}")
-    if retry.not_found:
-        print("못 찾음(검색 결과가 없거나 다른 방):", ", ".join(retry.not_found))
-    return retry
+def _duration(seconds: float) -> str:
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return (f"{hours}시간 " if hours else "") + (f"{minutes}분 " if hours or minutes else "") + f"{secs}초"
 
 
-def _walk(args, state: dict, policy: Policy, inbox: Path, seconds: float | None, control: RunControl):
+def _fail_text(result) -> str:
+    """실패의 종류별 개수. 방 창이 열리지 않은 것(이름을 알 수 없음)과 방은 열었지만 저장하지 못한 것을 나눈다."""
+    parts = [f"열지 못함 {result.unopened}" if result.unopened else "", f"저장 못함 {len(result.export_failures)}" if result.export_failures else ""]
+    return " · ".join(filter(None, parts)) or "없음"
+
+
+def _failed_clause(result) -> str:
+    """요약 줄 끝에 붙는 실패 안내(없으면 빈 문자열). 예: ', 실패 1건(열기 1)'"""
+    if not result.failures:
+        return ""
+    kinds = [f"열기 {result.unopened}" if result.unopened else "", f"저장 {len(result.export_failures)}" if result.export_failures else ""]
+    return f", 실패 {result.failures}건({' · '.join(filter(None, kinds))})"
+
+
+def _walk_outcome(walk) -> tuple[str, str]:
+    """순회가 어떻게 끝났는지. 종류: ok(정상) / stopped(사용자가 멈춤) / limit(제한 도달) / aborted(중단)."""
+    if walk.finished:
+        return "ok", "정상 종료 — 목록 끝까지 처리"
+    if walk.stopped_by_rule:
+        return "ok", "정상 종료 — 기준 시각 이전의 방이 연달아 나옴"
+    if walk.aborted == STOP_REASON:
+        return "stopped", "멈춤 — 사용자가 멈춤"
+    if walk.aborted:
+        return "aborted", f"중단 — {walk.aborted}"
+    return "limit", "제한 도달 — 최대 방 수·시간 제한(기준 시각은 갱신하지 않음)"
+
+
+def _unread_outcome(unread) -> tuple[str, str]:
+    if unread.emptied:
+        return "ok", "정상 종료 — 안읽음 탭이 비었음"
+    if unread.aborted == STOP_REASON:
+        return "stopped", "멈춤 — 사용자가 멈춤"
+    return "aborted", f"일부 미완료 — {unread.aborted or '안읽음 탭이 비지 않은 채 끝남'}"
+
+
+def _walk(args, policy: Policy, inbox: Path, seconds: float | None, control: RunControl, stop_before: datetime | None):
     from .ui import walk_and_export
-    from .walk_policy import StopRule, covered_through, decide_stop_before, record_pass
+    from .walk_policy import StopRule, record_pass
 
     since = datetime.fromisoformat(args.since) if args.since else None
     started_at = datetime.now().replace(microsecond=0)
-    stop_before = decide_stop_before(args.full, since, covered_through(state))
-    if stop_before is None:
-        print("목록 끝까지 처리합니다(전체 백업 또는 첫 순회).")
-    else:
-        print(f"마지막 메시지가 {stop_before:%Y-%m-%d %H:%M} 이전인 방이 연달아 나오면 멈춥니다.")
+    print("[목록 순회] 시작")
+    print("  " + ("목록 끝까지 처리합니다(전체 백업 또는 첫 순회)." if stop_before is None
+                  else f"마지막 메시지가 {stop_before:%Y-%m-%d %H:%M} 이전인 방이 연달아 나오면 멈춥니다."))
     walk = walk_and_export(inbox, args.limit, max_seconds=seconds, stop_rule=StopRule(stop_before, policy.pinned_rows), control=control)
-    reason = "목록 끝" if walk.finished else "기준 시각 이전의 방이 연달아 나옴" if walk.stopped_by_rule else \
-        walk.aborted or "제한(--limit/--max-minutes)"
-    print(f"순회: {walk.rows}행, 내보냄 {len(walk.exported)}, 안읽음 건너뜀 {walk.skipped_unread}, "
-          f"내보내기 실패 {len(walk.export_failures)}, 멈춘 이유: {reason}")
-    if record_pass(args.archive, state, started_at, walk.finished or walk.stopped_by_rule, args.full, since):
+    print(f"목록 순회 {walk.rows}행 완료 (내보냄 {len(walk.exported)} · 안읽어서 건너뜀 {walk.skipped_unread}){_failed_clause(walk)}")
+    print(f"[목록 순회] 끝 ({_walk_outcome(walk)[1]})")
+    if record_pass(args.archive, started_at, walk.finished or walk.stopped_by_rule, args.full, since):
         print(f"기준 시각을 {started_at:%Y-%m-%d %H:%M}로 갱신했습니다.")
-    if walk.skipped_unread:
-        print(f"안읽은 방 {walk.skipped_unread}개는 건너뛰었습니다. 읽어도 된다면 `run --only-unread`로 따로 읽을 수 있습니다.")
+    else:
+        print("기준 시각은 갱신하지 않았습니다(목록을 끝까지 또는 기준 시각까지 보지 않았거나, 지난 기준 시각보다 얕은 기간 지정).")
+    if walk.skipped_unread and not args.read_unread:
+        print("안읽은 방도 백업하려면 ‘안읽은 방도 읽어서 백업’(명령줄은 --read-unread)을 켜고 실행하세요. 읽음 처리됩니다.")
     return walk
 
 
-def _read_unread(inbox: Path, seconds: float | None, control: RunControl):
+def _read_unread(args, inbox: Path, seconds: float | None, control: RunControl, walk):
     from .ui import read_unread_and_export
 
+    print("[안읽은 방 읽기] 시작")
+    print("  안읽음 탭을 위에서부터 하나씩 읽습니다" + (f"(순회에서 건너뛴 {walk.skipped_unread}개 + 그 사이 새로 온 방). " if walk else ". ")
+          + "읽는 동안 새 대화가 오면 다시 처리하므로 개수는 달라질 수 있습니다.")
     unread = read_unread_and_export(inbox, max_seconds=seconds, control=control)
-    print(f"안읽음: 내보냄 {len(unread.exported)}, 실패 {len(unread.export_failures)}, 반복 {unread.rounds}회, "
-          f"{'안읽음 탭이 비었습니다' if unread.emptied else '중단: ' + unread.aborted}")
+    print(f"안읽은 방 읽기 {unread.rounds}번 시도 완료 (내보냄 {len(unread.exported)}){_failed_clause(unread)}")
+    print(f"[안읽은 방 읽기] 끝 ({_unread_outcome(unread)[1]})")
     return unread
 
 
+def _settings_line(args) -> str:
+    """이번 실행의 설정을 한 줄로."""
+    scope = ("안읽은 방만" if args.only_unread else "전체" if args.full
+             else f"{args.since} 이후" if args.since else "지난번 이후")
+    extra = ["안읽은 방도 읽기" if args.read_unread else "", f"최대 {args.limit}방" if args.limit else "",
+             f"최대 {args.max_minutes:g}분" if args.max_minutes else "", "_inbox에만 저장" if args.inbox_only else ""]
+    return "설정: " + " · ".join([scope, *filter(None, extra)])
+
+
 def _confirm(args) -> bool:
+    if args.yes:  # 안내는 확인을 받을 때만 보인다(대시보드는 화면에서 이미 확인함)
+        return True
     print(NOTICE.format(stop_key=STOP_KEY))
-    if args.read_unread or args.only_unread or args.retry_failed:
+    if args.read_unread or args.only_unread:
         print(NOTICE_UNREAD)
-    return args.yes or input("진행하려면 y를 입력: ").strip().lower() == "y"
+    print(_settings_line(args))
+    return input("진행하려면 y를 입력: ").strip().lower() == "y"
 
 
 def _export_from_kakaotalk(args, policy: Policy, control: RunControl):
-    """카카오톡을 조작해 _inbox로 내보낸다. (순회, 안읽음, 재시도 결과, 종료 코드)를 돌려준다."""
-    from .walk_policy import load_state
+    """카카오톡을 조작해 _inbox로 내보낸다. (순회, 안읽음 결과, 종료 코드, 이번 구간의 시작 날짜)를 돌려준다."""
+    from .ui import kakaotalk_version
+    from .walk_policy import KEEP, covered_through, decide_stop_before, load_state, range_start_of, record_run_start
 
+    print(f"카카오톡 PC 버전: {kakaotalk_version()}")
     inbox, state = args.archive / "_inbox", load_state(args.archive)
     seconds = args.max_minutes * 60 if args.max_minutes else None
-    walk = unread = retry = None
+    since = datetime.fromisoformat(args.since) if args.since else None
+    stop_before = decide_stop_before(args.full, since, covered_through(state))
+    range_start = KEEP if args.only_unread else range_start_of(stop_before)
+    record_run_start(args.archive, range_start)  # 이전 실행의 실패 기록은 여기서 사라진다
+    walk = unread = None
     code = EXIT_OK
-    if args.retry_failed:
-        retry = _retry(inbox, state, control)
-        code = EXIT_STOPPED if retry.aborted else code
-    elif not args.only_unread:
-        walk = _walk(args, state, policy, inbox, seconds, control)
+    if not args.only_unread:
+        walk = _walk(args, policy, inbox, seconds, control, stop_before)
         code = EXIT_STOPPED if walk.aborted else code
     if (args.read_unread or args.only_unread) and not control.stopped:  # 사용자가 멈췄으면 안읽은 방은 열지 않는다
-        unread = _read_unread(inbox, seconds, control)
+        unread = _read_unread(args, inbox, seconds, control, walk)
         code = code if unread.emptied else EXIT_STOPPED
-    return walk, unread, retry, code
+    return walk, unread, code, range_start
 
 
-def _record_failures(args, saved_titles: set[str], walk=None, unread=None, retry=None) -> None:
-    """내보내기에 실패한 방을 walk_state.json의 failed에 쌓는다(이번에 저장된 방은 뺀다)."""
-    from .walk_policy import record_failures
+def _record_run_end(args, control: RunControl, saved_titles: set[str], range_start, walk=None, unread=None) -> None:
+    """'지난 실행'에 결과를 적고, 실패한 방이 있으면 다시 하는 방법을 알린다(이번에 저장된 방은 실패에서 뺀다)."""
+    from .walk_policy import KEEP, load_state, record_run_end
 
-    if walk is None and unread is None and retry is None:
-        return
-    failed = (walk.export_failures if walk else []) + (unread.export_failures if unread else []) + (retry.not_found + retry.failed if retry else [])
-    remaining = record_failures(args.archive, failed, saved_titles)
-    if remaining:
-        print(f"내보내기 실패(누적 {len(remaining)}개, archive/walk_state.json의 failed):", ", ".join(remaining))
+    runs = [r for r in (walk, unread) if r is not None]
+    failed = sorted({t for r in runs for t in r.export_failures} - saved_titles)
+    unopened = sum(r.unopened for r in runs)
+    record_run_end(args.archive, control.stopped, failed, unopened)
+    if failed or unopened:
+        if range_start is KEEP:
+            range_start = load_state(args.archive).get("lastRun", {}).get("rangeStart")
+        again = f"--since {range_start}" if range_start else "--full"
+        print(f"실패한 방은 같은 구간을 다시 내보내면 됩니다: `run {again}`(화면에서는 ‘지난 실행 구간’)"
+              + (f". 저장하지 못한 방: {', '.join(failed)}" if failed else ""))
 
 
-def _save_inbox(args, policy: Policy, walk=None, unread=None, retry=None) -> None:
-    """_inbox를 매칭·저장하고 보고서를 출력한다."""
+def _result_line(walk, unread) -> str:
+    runs = [r for r in (walk, unread) if r is not None]
+    failures = sum(r.failures for r in runs)
+    detail = f" ({'; '.join(f'{n} {_fail_text(r)}' for n, r in (('순회', walk), ('안읽음', unread)) if r is not None and r.failures)})" if failures else ""
+    return f"결과: 내보낸 방 {sum(len(r.exported) for r in runs)}개 · 실패 {failures}건{detail}"
+
+
+def _final_outcome(control: RunControl, code: int, walk, unread) -> tuple[str, str]:
+    """화면에 보일 최종 결과. 종료 코드로 짐작하지 않고 단계별 종료 상태에서 만든다."""
+    if control.stopped:
+        return "stopped", "멈춤 — 사용자가 멈췄습니다. 그때까지 내보낸 내용은 저장했습니다. 같은 구간을 다시 하려면 ‘지난 실행 구간’으로 실행하세요."
+    outcomes = [outcome(r) for outcome, r in ((_walk_outcome, walk), (_unread_outcome, unread)) if r is not None]
+    for kind, text in outcomes:
+        if kind == "aborted":
+            return kind, text
+    if code == EXIT_NOTHING_DONE:
+        return "aborted", "내보낸 방이 거의 없습니다. 카카오톡이 로그인되어 ‘채팅 > 전체’가 보이는지 확인하세요."
+    if any(kind == "limit" for kind, _ in outcomes):
+        return "limit", " · ".join(text for _, text in outcomes)
+    return "ok", "정상 종료 — " + " · ".join(text.removeprefix("정상 종료 — ") for _, text in outcomes)
+
+
+def _save_inbox(args, policy: Policy) -> set[str]:
+    """_inbox를 매칭·저장하고 보고서를 출력한다. 저장된 방의 제목을 돌려준다."""
+    print("[저장] 시작")
     report = process_inbox(args.archive, _cloud_path(args), policy)
-    print(report.markdown())
-    _record_failures(args, {t for _, t, *_ in report.saved} | {t for t, _ in report.local}, walk, unread, retry)
+    print(report.summary())
+    print("[저장] 끝 (정상 종료)")
+    return {t for _, t, *_ in report.saved} | {t for t, _ in report.local}
 
 
 def _run(args, policy: Policy) -> int:
@@ -231,24 +302,32 @@ def _run(args, policy: Policy) -> int:
         return EXIT_PROBLEM
     from .ui import UiError  # Windows 전용 의존성은 순회할 때만 불러온다
 
-    control, code = RunControl(args.archive, "run"), EXIT_STOPPED
+    started = datetime.now()
+    print(f"시작 ({started:%Y-%m-%d})")
+    if args.yes:
+        print(_settings_line(args))
+    control, code, outcome = RunControl(args.archive, "run"), EXIT_STOPPED, ("aborted", "중단")
     try:
-        walk, unread, retry, code = _export_from_kakaotalk(args, policy, control)
+        walk, unread, code, range_start = _export_from_kakaotalk(args, policy, control)
+        saved: set[str] = set()
         if args.inbox_only:
-            _record_failures(args, set(), walk, unread, retry)
-            print(f"백업은 갱신하지 않았습니다. 내보낸 파일은 {args.archive / '_inbox'}에 있고, 다음 run(또는 process)에서 저장됩니다.")
+            print(f"[저장] 건너뜀 (백업은 갱신하지 않음) — 내보낸 파일은 {args.archive / '_inbox'}에 있고, 다음 run(또는 process)에서 저장됩니다.")
         else:
             control.update("저장 처리")
-            _save_inbox(args, policy, walk, unread, retry)
+            saved = _save_inbox(args, policy)
+        _record_run_end(args, control, saved, range_start, walk, unread)
         if walk is not None and not walk.exported and not walk.stopped_by_rule and not code:
             code = EXIT_NOTHING_DONE
+        outcome = _final_outcome(control, code, walk, unread)
+        print(_result_line(walk, unread))
         return code
     except UiError as exc:
         print(f"중단: {exc}", file=sys.stderr)
-        code = EXIT_STOPPED
+        code, outcome = EXIT_STOPPED, ("aborted", f"중단: {exc}")
         return code
     finally:
-        control.finish(code)
+        print(f"종료 (소요 {_duration((datetime.now() - started).total_seconds())}, {outcome[1]})")
+        control.finish(code, outcome)
 
 
 def _dashboard(args) -> int:

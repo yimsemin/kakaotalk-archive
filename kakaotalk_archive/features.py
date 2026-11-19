@@ -58,6 +58,7 @@ class Option:
     show_when: tuple[str, str] | None = None  # (다른 옵션의 key, 값): 그 옵션이 그 값일 때만 보이고 쓸 수 있다
     required: bool = False  # 보일 때 비워 둘 수 없다
     presets: tuple[tuple[str, int], ...] = ()  # date 옵션의 빠른 선택(이름, 오늘부터 며칠 전)
+    last_range: bool = False  # date 옵션의 빠른 선택에 '지난 실행 구간'을 더한다(구간은 현황의 lastRun에서 온다)
 
 
 @dataclass(frozen=True)
@@ -89,10 +90,9 @@ FEATURES: tuple[Feature, ...] = (
                 Option("scope", "무엇을 내보낼까요", "choice", default="latest", primary=True, choices=(
                     Choice("latest", "지난번 이후 바뀐 방만 (처음이면 끝까지)"),
                     Choice("since", "기간 지정: 이 날짜 이후에 대화가 있는 방만"),
-                    Choice("full", "전체 다시 (목록 끝까지)", ("--full",)),
-                    Choice("retry", "지난번에 실패한 방만 다시 시도", ("--retry-failed",), warn="읽음 처리됨"))),
+                    Choice("full", "전체 다시 (목록 끝까지)", ("--full",)))),
                 Option("since", "날짜", "date", "--since", "그 방의 대화는 처음부터 전부 저장합니다. 마지막 메시지가 이 날짜보다 오래된 방이 연달아 나오면 멈춥니다.",
-                       primary=True, show_when=("scope", "since"), required=True, presets=(("1주일", 7), ("1개월", 30), ("3개월", 90), ("1년", 365))),
+                       primary=True, show_when=("scope", "since"), required=True, last_range=True, presets=(("1주일", 7), ("1개월", 30), ("3개월", 90), ("1년", 365))),
                 Option("read_unread", "안읽은 방도 읽어서 백업", "flag", "--read-unread", primary=True, warn="읽음 처리됨",
                        help="순회 뒤 안읽음 탭의 방을 모두 엽니다. 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
                 Option("pinned_rows", "맨 위에 고정한 방 수", "int", help="목록 맨 위에 고정(핀)한 방의 수. 값은 설정 파일에 저장됩니다.", default=0, minimum=0, maximum=100, primary=True, setting="pinned_rows"),
@@ -208,7 +208,7 @@ def public_view(defaults: dict[str, object] | None = None) -> dict:
         return {"key": o.key, "label": o.label, "kind": o.kind, "help": o.help, "default": defaults.get(o.setting, o.default) if o.setting else o.default,
                 "min": o.minimum, "max": o.maximum, "primary": o.primary, "warn": o.warn,
                 "showWhen": {"key": o.show_when[0], "value": o.show_when[1]} if o.show_when else None,
-                "presets": [{"label": n, "days": d} for n, d in o.presets],
+                "presets": [{"label": n, "days": d} for n, d in o.presets], "lastRange": o.last_range,
                 "choices": [{"value": c.value, "label": c.label, "warn": c.warn} for c in o.choices]}
 
     return {"groups": [{"id": g, "title": t} for g, t in GROUPS],

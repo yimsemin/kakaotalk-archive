@@ -22,7 +22,7 @@ def test_argv_comes_only_from_the_catalog():
     assert argv("backup", scope="full", limit="3", max_minutes="30") == ["run", "--yes", "--full", "--limit", "3", "--max-minutes", "30.0"]
     assert argv("backup", scope="since", since="2026-01-01") == ["run", "--yes", "--since", "2026-01-01"]  # 날짜는 '기간 지정'을 골랐을 때만
     assert argv("backup", save_mode="inbox") == ["run", "--yes", "--inbox-only"]
-    assert argv("backup", scope="retry", read_unread=True) == ["run", "--yes", "--retry-failed", "--read-unread"]  # 안읽음·실패 재시도는 내보내기의 옵션이다
+    assert argv("backup", read_unread=True) == ["run", "--yes", "--read-unread"]  # 안읽은 방 읽기는 내보내기의 옵션이다
     assert argv("backup", scope="latest", pinned_rows="2") == ["run", "--yes"]  # 고정한 방 수는 설정 파일 값이라 명령 인자에 넣지 않는다
     assert argv("download", dry_run=True, max_gb="2") == ["download", "--headed", "--dry-run", "--max-gb", "2.0"]
     assert argv("verify", hash=True) == ["verify", "--hash"]
@@ -30,7 +30,7 @@ def test_argv_comes_only_from_the_catalog():
 
 @pytest.mark.parametrize("feature_id, values", [
     ("backup", {"scope": "full", "since": "2026-01-01"}),  # 날짜는 '기간 지정'에서만 쓸 수 있음
-    ("backup", {"scope": "retry", "since": "2026-01-01"}),
+    ("backup", {"scope": "retry"}),  # 실패한 방만 다시 시도하는 선택지는 없다
     ("backup", {"since": "2026-01-01"}),
     ("backup", {"scope": "since"}),  # 기간 지정인데 날짜가 없음
     ("backup", {"save_mode": "x"}),
@@ -60,13 +60,16 @@ def test_control_stop_file_signal_progress_and_stale_signal(tmp_path):
     request_stop(tmp_path)  # 지난 실행이 남긴 신호
     control = RunControl(tmp_path, "run", poll_key=False)
     assert not control.should_stop()  # 시작할 때 지운다
-    control.update("순회", rows=3)
-    assert json.loads((tmp_path / PROGRESS_FILE).read_text(encoding="utf-8"))["rows"] == 3
+    control.stage("walk", "순회", rows=3)
+    control.stage("unread", "안읽은 방 읽기", attempts=1, exported=1)  # 단계마다 칸이 따로라 서로 덮어쓰지 않는다
+    control.stage("walk", "순회", exported=2)
+    phases = json.loads((tmp_path / PROGRESS_FILE).read_text(encoding="utf-8"))["phases"]
+    assert phases == {"walk": {"rows": 3, "exported": 2}, "unread": {"attempts": 1, "exported": 1}}
     request_stop(tmp_path)
     assert control.should_stop() and control.stopped
-    control.finish(2)
+    control.finish(2, ("aborted", "중단: 이유"))
     data = json.loads((tmp_path / PROGRESS_FILE).read_text(encoding="utf-8"))
-    assert data["state"] == "finished" and data["stopped"] and data["exitCode"] == 2
+    assert data["state"] == "finished" and data["stopped"] and data["exitCode"] == 2 and data["outcome"] == {"kind": "aborted", "text": "중단: 이유"}
     assert not (tmp_path / STOP_FILE).exists()
     assert not RunControl().should_stop()  # archive가 없으면 아무것도 하지 않는다
 
@@ -85,7 +88,7 @@ def test_runner_streams_output_refuses_a_second_job_and_stops_a_plain_job(tmp_pa
     runner.start("x", "출력", [sys.executable, "-c", "print('안녕 대시보드')"], graceful=False)
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
     job = runner.snapshot()
-    assert job["exitCode"] == 0 and "안녕 대시보드" in job["log"]
+    assert job["exitCode"] == 0 and any(line.endswith(" 안녕 대시보드") and line[2] == ":" for line in job["log"])  # 줄마다 시각이 붙는다
 
     runner.start("x", "오래 걸리는 일", [sys.executable, "-c", "import time; time.sleep(60)"], graceful=False)
     with pytest.raises(JobBusy):
@@ -103,17 +106,19 @@ def test_runner_graceful_stop_only_signals(tmp_path):
     runner.stop()
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
     job = runner.snapshot()
-    assert job["exitCode"] == 0 and not job["forced"] and "정리하고 끝" in job["log"]
+    assert job["exitCode"] == 0 and not job["forced"] and job["log"][-1].endswith(" 정리하고 끝")
 
 
 def test_status_reads_the_archive(tmp_path):
     assert collect_status(tmp_path / "none")["archiveExists"] is False
-    (tmp_path / "walk_state.json").write_text(json.dumps({"coveredThrough": "2026-11-15T14:46:59", "failed": ["A", "B"]}), encoding="utf-8")
+    (tmp_path / "walk_state.json").write_text(json.dumps({"coveredThrough": "2026-11-15T14:46:59", "lastRun": {"rangeStart": "2026-11-01", "stopped": True, "failed": ["A"], "unopened": 1}}), encoding="utf-8")
     (tmp_path / "_inbox").mkdir()
     (tmp_path / "_inbox" / "00001.txt").write_text("x", encoding="utf-8")
     (tmp_path / "verify.md").write_text("# 검증 보고서\n\n- 방 10개: 일치 6, 의심 3, 판정 불가 1\n", encoding="utf-8")
     status = collect_status(tmp_path)
-    assert (status["failed"], status["pendingExports"], status["coveredThrough"]) == (2, 1, "2026-11-15T14:46:59")
+    assert (status["pendingExports"], status["coveredThrough"]) == (1, "2026-11-15T14:46:59")
+    assert status["lastRun"] == {"rangeStart": "2026-11-01", "stopped": True, "failed": 2}  # 이름을 아는 실패와 열지 못한 행을 합쳐 센다
+    assert collect_status(tmp_path / "none")["lastRun"] is None
     assert status["verify"] == {"rooms": 10, "ok": 6, "suspect": 3, "undecidable": 1}
     assert status["snapshotAt"] is None and status["syncAt"] is None
 
@@ -209,10 +214,10 @@ def test_pinned_rows_is_shown_from_the_config_and_saved_when_a_job_starts(server
 
     started = []  # 카카오톡을 건드리지 않도록 실제 실행은 가로챈다
     dash.runner.start = lambda feature_id, title, command, graceful, followup=None: started.append((feature_id, command, graceful))
-    assert run({"feature": "backup", "values": {"pinned_rows": "2", "scope": "retry", "read_unread": True}, "confirmed": True})[0] == 200
+    assert run({"feature": "backup", "values": {"pinned_rows": "2", "scope": "full", "read_unread": True}, "confirmed": True})[0] == 200
     assert "pinned_rows = 2  # 고정" in dash.config.read_text(encoding="utf-8")  # 설정 파일에 저장되고 주석은 남는다
     (feature_id, command, graceful), = started
-    assert feature_id == "backup" and graceful and command[command.index("run"):] == ["run", "--yes", "--retry-failed", "--read-unread"]
+    assert feature_id == "backup" and graceful and command[command.index("run"):] == ["run", "--yes", "--full", "--read-unread"]
 
 
 def test_open_endpoint_opens_only_the_archive_folder(server):
@@ -239,17 +244,35 @@ def test_followup_runs_after_a_normal_finish_but_not_after_failure_or_stop(tmp_p
     assert runner.running()
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
     job = runner.snapshot()
-    assert job["exitCode"] == 0 and job["log"][0] == "본" and "점검" in job["log"]
+    assert job["exitCode"] == 0 and job["log"][0].endswith(" 본") and job["log"][-1].endswith(" 점검")
 
     runner.start("x", "실패", py("import sys; sys.exit(2)"), graceful=False, followup=py("print('점검')"))
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
-    assert runner.snapshot()["exitCode"] == 2 and "점검" not in runner.snapshot()["log"]
+    assert runner.snapshot()["exitCode"] == 2 and not any(line.endswith(" 점검") for line in runner.snapshot()["log"])
 
     runner.start("x", "느림", py("import time; time.sleep(60)"), graceful=False, followup=py("print('점검')"))
     runner.stop()
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
-    assert "점검" not in runner.snapshot()["log"]
+    assert not any(line.endswith(" 점검") for line in runner.snapshot()["log"])
 
 
 def test_only_export_and_download_are_followed_by_a_check():
     assert {f.id for f in features.FEATURES if f.verify_after} == {"backup", "download"}
+
+
+def test_job_log_is_also_saved_to_a_file_and_old_files_are_pruned(tmp_path, monkeypatch):
+    from kakaotalk_archive import jobs
+
+    monkeypatch.setattr(jobs, "LOG_FILES_KEPT", 2)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    for name in ("20200101-000000_a.log", "20200102-000000_a.log"):
+        (log_dir / name).write_text("old", encoding="utf-8")
+    runner = JobRunner(tmp_path, log_dir)
+    runner.start("backup", "내보내기", [sys.executable, "-c", "print('파일에도 남김')"], graceful=False)
+    assert wait_for(lambda: runner.snapshot()["state"] == "done")
+    job = runner.snapshot()
+    files = sorted(p.name for p in log_dir.glob("*.log"))
+    assert len(files) == 2 and "20200101-000000_a.log" not in files  # 가장 오래된 것부터 지운다
+    saved = (log_dir / files[-1]).read_text(encoding="utf-8")
+    assert saved.rstrip().endswith("파일에도 남김") and job["logFile"] == f"logs/{files[-1]}"

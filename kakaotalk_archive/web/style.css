@@ -28,7 +28,7 @@ h1 { font-size: 28px; line-height: 1.3; }
 h2 { font-size: 20px; margin-bottom: var(--s3); }
 h3 { font-size: 18px; }
 ul { padding-left: 1.2em; }
-code { background: var(--subtle); padding: 0 6px; border-radius: 4px; }
+code { background: color-mix(in srgb, currentColor 16%, transparent); padding: 0 6px; border-radius: 4px; } /* 배경 면 위에서도 글자색을 따라가 어디서나 보인다 */
 .muted { color: var(--muted); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 
@@ -70,22 +70,16 @@ details[open] > summary { margin-bottom: var(--s3); }
 /* 영역: 현황 */
 .section-head { margin-bottom: var(--s3); align-items: center; }
 .section-head h2 { margin: 0; }
-#status > * + * { margin-top: var(--s3); }
-#status h3 { margin-top: var(--s5); }
+#status .callout { margin-bottom: var(--s3); }
 table.data { width: 100%; border-collapse: collapse; }
 table.data th, table.data td { padding: var(--s2) var(--s3); text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.data thead th { color: var(--muted); font-weight: 400; }
 table.data tfoot th, table.data tfoot td { font-weight: 700; border-bottom: 0; }
 table.data .num { text-align: right; white-space: nowrap; }
 table.data .note { display: block; font-weight: 400; }
-.status-group dl { margin: 0; }
-.kv { display: grid; grid-template-columns: 14em 1fr; gap: var(--s1) var(--s4); padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
-.kv dt { color: var(--muted); }
-.kv dd { margin: 0; }
-.kv dd strong, .kv dd .muted { display: block; }
-.kv--alert dd strong { color: var(--warn-text); }
-@media (max-width: 640px) { .kv { grid-template-columns: 1fr; } }
 .link { font: inherit; font-weight: 600; background: none; border: 0; padding: var(--s1) 0; color: var(--accent); cursor: pointer; }
+table.data td div + div { margin-top: var(--s1); }
+.alert { color: var(--warn-text); font-weight: 600; }
 .presets { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
 
 /* 영역: 탭 — 선택한 탭은 아래 면과 이어지고, 나머지는 어둡게 물러난다 */
@@ -113,6 +107,7 @@ table.data .note { display: block; font-weight: 400; }
 .job--ok { border-left-color: var(--ok); }
 .job--bad { border-left-color: var(--danger); }
 .job h2 { margin: 0; }
+.job p { white-space: pre-line; }
 .job-stats { font-size: 20px; font-weight: 700; }
 .job kbd { font: inherit; font-weight: 700; border: 1px solid currentColor; border-radius: 4px; padding: 0 var(--s2); }
 progress { width: 100%; height: 12px; accent-color: var(--accent); }

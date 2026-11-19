@@ -63,6 +63,14 @@ class RunControl:
         self._data.update(fields)
         self._write()
 
+    def stage(self, name: str, label: str, **fields) -> None:
+        """단계(name)의 진행 수치를 기록한다. 단계마다 칸이 따로라 서로 덮어쓰지 않는다. label은 지금 단계의 표시 이름."""
+        if self.archive is None:
+            return
+        self._data["phase"] = label
+        self._data.setdefault("phases", {}).setdefault(name, {}).update(fields)
+        self._write()
+
     def should_stop(self) -> bool:
         if self.archive is None:
             return False
@@ -71,12 +79,13 @@ class RunControl:
             self.update(stopped=True)
         return self.stopped
 
-    def finish(self, exit_code: int) -> None:
+    def finish(self, exit_code: int, outcome: tuple[str, str] | None = None) -> None:
+        """outcome: (종류 ok/stopped/limit/aborted, 사용자에게 보일 결과 문장)."""
         if self.archive is None:
             return
         self._done.set()
         (self.archive / STOP_FILE).unlink(missing_ok=True)
-        self.update(state="finished", exitCode=exit_code)
+        self.update(state="finished", exitCode=exit_code, **({"outcome": {"kind": outcome[0], "text": outcome[1]}} if outcome else {}))
 
 
 def _now() -> str:

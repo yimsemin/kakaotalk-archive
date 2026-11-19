@@ -75,45 +75,58 @@ function dataTable(d) {
     h("p", { class: "muted", text: `이 PC의 백업 폴더에 실제로 저장된 것만 셉니다. 사진과 동영상은 파일 확장자로 나눕니다.${local}` }));
 }
 
-// 작업별 상태는 아래 작업 탭과 같은 이름·순서로 보인다. 행: [이름, 값, 설명, 주의 표시]
+// 작업별 상태는 아래 작업 탭과 같은 이름·순서로 짧게 보인다. 항목: [글자, 주의 표시]
+const ago = (iso) => { const [date, time] = when(iso); return time ? `${date} ${time.slice(time.indexOf("("))}` : date; };
 function statusGroups(s, d) {
   const changedAt = [d.lastBackupAt, s.syncAt].filter(Boolean).sort().pop();
-  const stale = s.verifiedAt && changedAt && changedAt > s.verifiedAt;
   const v = s.verify;
   return [
-    ["export", [
-      ["마지막 내보내기 완료", whenText(s.coveredThrough), "‘지난번 이후’ 내보내기는 이 시각 이후 바뀐 방부터 처리합니다"],
-      ["내보내기에 실패한 방", s.failed ? `${s.failed}개` : "없음", s.failed ? "‘지난번에 실패한 방만 다시 시도’로 다시 내보냅니다" : "", s.failed > 0],
-      ...(s.pendingExports ? [["저장 대기 중인 내보내기", `${s.pendingExports}개`, "archive/_inbox에 있습니다. ‘기존 백업을 갱신하기’로 내보내면 함께 저장됩니다", true]] : []),
-    ]],
-    ["cloud_backup", [
-      ["톡클라우드 방 목록 수집", whenText(s.snapshotAt), "방 이름을 맞추는 데 쓰는 목록입니다"],
-      ["마지막 첨부 받기", whenText(s.syncAt), "받다 실패한 항목은 실행 로그에 나옵니다. 다시 실행하면 이어서 받습니다"],
-    ]],
-    ["cloud_trash", [
-      ["톡클라우드 휴지통으로 옮긴 항목", d.computing ? "집계 중" : `${number(d.trashed)}개`, "정리 기능은 준비 중입니다"],
-    ]],
-    ["check", [
-      ["마지막 점검", whenText(s.verifiedAt), stale ? "점검 뒤에 백업이 바뀌었습니다. 다시 점검하세요" : "", !!stale],
-      ...(v ? [["점검 결과", `일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}`, `방 ${number(v.rooms)}개 기준. 자세한 내용은 archive/verify.md`, v.suspect > 0]] : []),
-    ]],
+    ["export", [[`마지막 완료 ${ago(s.coveredThrough)}`], ...(s.lastRun && s.lastRun.stopped ? [["지난 실행은 중간에 멈춤"]] : []),
+      ...(s.lastRun && s.lastRun.failed ? [[`지난 실행에서 내보내지 못한 방 ${s.lastRun.failed}개 — ‘지난 실행 구간’으로 다시 실행`, true]] : []), ...(s.pendingExports ? [[`저장 대기 ${s.pendingExports}개`, true]] : [])]],
+    ["cloud_backup", [[`방 목록 수집 ${ago(s.snapshotAt)}`], [`첨부 받기 ${ago(s.syncAt)}`]]],
+    ["cloud_trash", [[`휴지통으로 옮김 ${d.computing ? "집계 중" : `${number(d.trashed)}개`}`]]],
+    ["check", [[`마지막 점검 ${ago(s.verifiedAt)}`], ...(v ? [[`일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}`, v.suspect > 0]] : []),
+      ...(s.verifiedAt && changedAt && changedAt > s.verifiedAt ? [["점검 뒤 백업이 바뀜 — 다시 점검", true]] : [])]],
   ];
 }
 
-let lastStatus = "";
+function tasksTable(s, d) {
+  const titles = Object.fromEntries(meta.groups.map((g) => [g.id, g.title]));
+  return h("table", { class: "data" }, h("tbody", {}, statusGroups(s, d).map(([group, items]) => h("tr", {},
+    h("th", { scope: "row" }, h("button", { type: "button", class: "link", text: titles[group], title: "이 작업으로 이동",
+      onclick: () => { selectTab(group); $("h-work").scrollIntoView({ behavior: "smooth" }); } })),
+    h("td", {}, items.map(([text, alert]) => h("div", { class: alert ? "alert" : "", text })))))));
+}
+
+const STATUS_TABS = [["data", "백업된 데이터"], ["tasks", "작업별 상태"]];
+let statusTab = "data", statusInput = null, lastStatus = "";
 function renderStatus(s, d) {
-  const key = JSON.stringify([s, d]);
+  if (s) statusInput = [s, d];
+  if (!statusInput) return;
+  const key = JSON.stringify([statusInput, statusTab]);
   if (key === lastStatus) return; // 바뀐 것이 없으면 다시 그리지 않는다(누르고 있는 버튼이 풀리지 않게)
   lastStatus = key;
-  const titles = Object.fromEntries(meta.groups.map((g) => [g.id, g.title]));
+  const [status, data] = statusInput;
+  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "현황" }, STATUS_TABS.map(([id, title]) => h("button", {
+    type: "button", class: "tab", role: "tab", "aria-selected": id === statusTab, text: title, onclick: () => { statusTab = id; renderStatus(); } })));
   $("status").replaceChildren(
-    ...(d.rooms === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
-    h("h3", { text: "백업된 데이터" }), dataTable(d),
-    h("h3", { text: "작업별 상태" }),
-    ...statusGroups(s, d).map(([group, rows]) => h("div", { class: "status-group" },
-      h("button", { type: "button", class: "link", text: `${titles[group]} ›`, title: "이 작업으로 이동", onclick: () => { selectTab(group); $("h-work").scrollIntoView({ behavior: "smooth" }); } }),
-      h("dl", {}, rows.map(([label, value, sub, alert]) => h("div", { class: `kv${alert ? " kv--alert" : ""}` },
-        h("dt", { text: label }), h("dd", {}, h("strong", { text: value }), sub ? h("span", { class: "muted", text: sub }) : null)))))));
+    ...(data.rooms === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
+    bar, h("div", { class: "card panel", role: "tabpanel" }, statusTab === "data" ? dataTable(data) : tasksTable(status, data)));
+}
+
+// '지난 실행 구간' 빠른 선택: 지난 실행이 내려가려던 구간을 그대로 다시 실행한다(중간에 멈췄어도 처음 정한 구간).
+function renderLastRange(status) {
+  const last = status && status.lastRun;
+  document.querySelectorAll(".last-range").forEach((box) => {
+    const sig = last ? String(last.rangeStart) : "";
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(last ? h("button", { type: "button", class: "btn btn--ghost btn--small", text: `지난 실행 구간 (${last.rangeStart ? `${last.rangeStart} 이후` : "전체"})`,
+      onclick: () => {
+        if (last.rangeStart) $(box.dataset.input).value = last.rangeStart;
+        else document.querySelector(`#${box.dataset.scope} input[value="full"]`).click(); // 전체였으면 '전체 다시'를 고른다
+      } }) : []);
+  });
 }
 
 // ---- 기능 목록 ----
@@ -133,6 +146,7 @@ function field(feature, o, planned) {
   const label = o.kind === "flag" ? null : radios ? h("span", { class: "label", text: o.label }) : h("label", { for: id, text: o.label });
   const presets = o.presets.length ? h("div", { class: "presets" }, o.presets.map((p) => h("button", { type: "button", class: "btn btn--ghost btn--small", text: `최근 ${p.label}`, disabled: planned,
     onclick: () => { const d = new Date(Date.now() - p.days * 86400000); control.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; } }))) : null;
+  if (o.lastRange && presets) presets.append(h("span", { class: "last-range", "data-input": id, "data-scope": `${feature.id}-${o.showWhen.key}` }));
   return h("div", { class: "field", id: `${id}-field`, hidden: !!o.showWhen }, label, control, presets, o.help ? h("span", { class: "help", text: o.help }) : null);
 }
 
@@ -225,7 +239,7 @@ function buildJobPanel() {
     close: h("button", { type: "button", class: "btn btn--ghost", text: "닫기", onclick: () => { dismissed = job.startedAt; render(); } }),
     log: h("pre", { class: "log" }), logSummary: h("summary"),
   };
-  ui.logBox = h("details", {}, ui.logSummary, ui.log);
+  ui.logBox = h("details", { open: true }, ui.logSummary, ui.log); // 로그는 처음부터 펼쳐 둔다
   ui.actions = h("div", { class: "feature-actions" }, ui.stop, ui.force, ui.close);
   $("job").replaceChildren(h("div", { class: "row" }, ui.title, ui.elapsed), ui.warning, ui.stats, ui.detail, ui.bar, ui.guide, ui.result, ui.actions, ui.logBox);
   return ui;
@@ -238,24 +252,36 @@ function confirmForce() {
   if (confirm("강제로 종료하면 처리 중이던 방과 저장을 마치지 못할 수 있고, 카카오톡에 저장 창이 남을 수 있습니다. 종료할까요?")) control({ force: true });
 }
 
+// 진행 수치는 단계마다 따로 기록된다(순회·안읽은 방 읽기). 단계별 한 줄과 전체 합계로 보인다.
+function phaseLines(p) {
+  const w = (p.phases || {}).walk, u = (p.phases || {}).unread, lines = [];
+  if (w) lines.push(`목록 순회: ${w.rows ?? 0}행 · 내보냄 ${w.exported ?? 0} · 안읽어서 건너뜀 ${w.skippedUnread ?? 0} · 실패 ${w.failures ?? 0}`);
+  if (u) lines.push(`안읽은 방 읽기: ${u.attempts ?? 0}번 시도 · 내보냄 ${u.exported ?? 0} · 실패 ${u.failures ?? 0}`);
+  return lines;
+}
+
+function totalLine(p) {
+  const w = (p.phases || {}).walk || {}, u = (p.phases || {}).unread || {};
+  return `내보낸 방 ${(w.exported ?? 0) + (u.exported ?? 0)}개 · 실패 ${(w.failures ?? 0) + (u.failures ?? 0)}개`;
+}
+
 function progressText(p) {
+  const lines = phaseLines(p).join("\n"), w = (p.phases || {}).walk || {};
   switch (p.phase) {
-    case "순회": return [`확인한 방 ${p.rows ?? 0}개 · 내보냄 ${p.exported ?? 0} · 안읽음 건너뜀 ${p.skippedUnread ?? 0} · 실패 ${p.failures ?? 0}`,
-      p.autoStop ? `바뀌지 않은 방이 연속 ${p.unchanged}/${p.unchangedLimit}개 — ${p.unchangedLimit}개가 되면 자동 종료` : "목록 끝까지 처리합니다."];
-    case "안읽은 방 읽기": return [`읽어서 내보냄 ${p.exported ?? 0} · 실패 ${p.failures ?? 0} · 반복 ${p.rounds ?? 0}회`, "안읽음 탭이 빌 때까지 반복합니다."];
-    case "실패한 방 다시 시도": return [`${p.done ?? 0}/${p.total ?? 0}개 시도`, p.current ? `지금: ${p.current}` : ""];
-    case "저장 처리": return ["방 폴더에 저장하는 중", "방이 많으면 몇 분 걸립니다."];
+    case "순회": return [lines, w.autoStop ? `바뀌지 않은 방이 연속 ${w.unchanged}/${w.unchangedLimit}개 — ${w.unchangedLimit}개가 되면 자동 종료` : "목록 끝까지 처리합니다."];
+    case "안읽은 방 읽기": return [lines, "안읽음 탭이 빌 때까지 반복합니다. 새 대화가 오면 개수가 늘 수 있습니다."];
+    case "저장 처리": return [lines, "방 폴더에 저장하는 중. 방이 많으면 몇 분 걸립니다."];
     default: return ["진행 중", "로그에서 상황을 볼 수 있습니다."];
   }
 }
 
 function resultText(job, p) {
   if (job.forced) return ["bad", "강제로 종료했습니다. 카카오톡에 저장 창이 남아 있으면 직접 닫으세요."];
-  if (job.stopRequested || p.stopped) return ["ok", "멈췄습니다. 그때까지 내보낸 내용은 저장했습니다."];
+  if (p.outcome) return [p.outcome.kind === "aborted" ? "bad" : "ok", p.outcome.text]; // 종료 코드로 짐작하지 않고 작업이 알려 준 결과를 보인다
+  if (job.stopRequested || p.stopped) return ["ok", "멈췄습니다. 그때까지 한 작업은 저장했습니다."];
   switch (job.exitCode) {
     case 0: return ["ok", "끝났습니다."];
     case 1: return ["bad", "끝났지만 확인할 항목이나 오류가 있습니다. 로그를 확인하세요."];
-    case 3: return ["bad", "내보낸 방이 거의 없습니다. 카카오톡이 로그인되어 ‘채팅 > 전체’가 보이는지 확인하세요."];
     default: return ["bad", "중단되었습니다. 로그에서 이유를 확인하세요."];
   }
 }
@@ -275,12 +301,12 @@ function renderJob() {
   ui.warning.hidden = done || !screen;
   ui.warning.textContent = `지금은 PC를 쓰지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요(멈춤 키 ${meta.stopKey} 제외).`;
   const [stats, detail] = done ? ["", ""] : progressText(p);
-  ui.stats.textContent = done && p.rows != null ? `확인한 방 ${p.rows}개 · 내보냄 ${p.exported ?? 0} · 안읽음 건너뜀 ${p.skippedUnread ?? 0} · 실패 ${p.failures ?? 0}` : stats;
+  const lines = phaseLines(p);
+  ui.stats.textContent = done ? (lines.length ? totalLine(p) : "") : stats;
   ui.stats.hidden = !ui.stats.textContent;
-  ui.detail.textContent = detail;
-  ui.detail.hidden = !detail;
+  ui.detail.textContent = done ? lines.join("\n") : detail;
+  ui.detail.hidden = !ui.detail.textContent;
   ui.bar.hidden = done;
-  if (!done) { if (p.total) { ui.bar.max = p.total; ui.bar.value = p.done ?? 0; } else ui.bar.removeAttribute("value"); }
   ui.guide.hidden = done;
   ui.guide.textContent = job.state === "stopping" ? "멈추는 중입니다. 몇 초~1분 걸릴 수 있습니다."
     : job.graceful ? `멈추려면 ${meta.stopKey} 키 또는 [멈추기]. 처리 중인 방까지 마치고 저장합니다.` : "[멈추기]를 누르면 바로 중단합니다.";
@@ -289,16 +315,14 @@ function renderJob() {
   ui.close.hidden = !done;
   ui.result.hidden = !done;
   ui.result.textContent = text;
-  if (kind === "bad" && ui.openedFor !== job.startedAt) ui.logBox.open = true; // 문제가 있으면 로그를 바로 펼친다
-  ui.openedFor = done ? job.startedAt : null;
-  ui.logSummary.textContent = `자세한 로그 (${job.log.length}줄)`;
+  ui.logSummary.textContent = `자세한 로그 (${job.log.length}줄${job.logFile ? ` · 파일: ${job.logFile}` : ""})`;
   const atEnd = ui.log.scrollTop + ui.log.clientHeight >= ui.log.scrollHeight - 8;
   ui.log.textContent = job.log.join("\n");
   if (atEnd) ui.log.scrollTop = ui.log.scrollHeight;
 }
 
 function render(data) {
-  if (data) { job = data.job; renderStatus(data.status, data.data); }
+  if (data) { job = data.job; renderStatus(data.status, data.data); renderLastRange(data.status); }
   renderJob();
   const running = job && job.state !== "done";
   const liveGroup = running ? (meta.features.find((f) => f.id === job.feature) || {}).group : null;

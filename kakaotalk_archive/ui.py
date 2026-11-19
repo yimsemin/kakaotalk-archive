@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import time
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,7 +26,6 @@ SAVE_DIALOG_TITLE = "다른 이름으로 저장"
 # 화면 좌표: 창 모서리 기준 고정 오프셋(창 폭 392px, 배율 100%에서 확인). 클릭 지점은 (x, y), 검사 영역은 (왼, 위, 오른, 아래).
 CLICK_CHAT_ICON = (32, 117)  # 왼쪽 칼럼의 채팅 아이콘(이미 채팅 탭이어도 무해)
 CLICK_CHAT_TAB = (87, 57)  # 상단의 '채팅'(오픈채팅 탭이 선택된 경우)
-CLICK_SEARCH_ICON = (281, 55)
 CLICK_SEARCH_CLOSE = (362, 103)  # 검색창 오른쪽의 X
 CLICK_FILTER = {"all": (115, 95), "unread": (160, 95)}
 BOX_FILTER = {"all": (100, 82, 132, 108), "unread": (146, 82, 176, 108)}  # 선택된 필터는 어둡다
@@ -43,28 +43,30 @@ class UiError(RuntimeError):
 class WalkResult:
     rows: int = 0
     skipped_unread: int = 0
-    export_failures: list[str] = field(default_factory=list)  # 방 제목 또는 행 번호
+    export_failures: list[str] = field(default_factory=list)  # 방은 열었지만 저장하지 못한 방의 제목
+    unopened: int = 0  # 방을 열지 못해 이름을 알 수 없는 행 수(순서가 바뀌므로 행 번호는 기록하지 않는다)
     exported: list[Path] = field(default_factory=list)
     finished: bool = False  # 목록 끝까지 갔는가
     stopped_by_rule: bool = False  # 지난번 기준 시각 이전의 방이 연달아 나와 멈췄는가
     aborted: str = ""  # 연속 실패 등으로 중단한 이유
+
+    @property
+    def failures(self) -> int:
+        return len(self.export_failures) + self.unopened
 
 
 @dataclass
 class UnreadResult:
     exported: list[Path] = field(default_factory=list)
     export_failures: list[str] = field(default_factory=list)
+    unopened: int = 0
     rounds: int = 0  # 안읽음 탭을 위에서부터 처리한 횟수(그 사이 새 대화가 오면 다시 한다)
     emptied: bool = False  # 안읽음 탭이 비었는가
     aborted: str = ""
 
-
-@dataclass
-class RetryResult:
-    exported: list[Path] = field(default_factory=list)
-    not_found: list[str] = field(default_factory=list)  # 검색 결과가 없거나 다른 방이 열린 방
-    failed: list[str] = field(default_factory=list)  # 열었지만 저장하지 못한 방
-    aborted: str = ""
+    @property
+    def failures(self) -> int:
+        return len(self.export_failures) + self.unopened
 
 
 @dataclass
@@ -135,6 +137,29 @@ def _main_window():
     return wins[0]
 
 
+def kakaotalk_version() -> str:
+    """카카오톡 PC 메인 창을 연 프로그램 파일의 버전(예: 4.5.1.4511). 읽지 못하면 '확인 못함'."""
+    try:
+        kernel32, version = ctypes.windll.kernel32, ctypes.windll.version
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel32.OpenProcess(0x1000, False, _main_window().process_id())  # PROCESS_QUERY_LIMITED_INFORMATION
+        try:
+            path, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                return "확인 못함"
+        finally:
+            kernel32.CloseHandle(handle)
+        length = version.GetFileVersionInfoSizeW(path.value, None)
+        data = ctypes.create_string_buffer(length)
+        info, info_len = ctypes.c_void_p(), wintypes.UINT()
+        if not length or not version.GetFileVersionInfoW(path.value, 0, length, data) or not version.VerQueryValueW(data, "\\", ctypes.byref(info), ctypes.byref(info_len)):
+            return "확인 못함"
+        fields = ctypes.cast(info, ctypes.POINTER(ctypes.c_uint32 * 4)).contents  # VS_FIXEDFILEINFO의 앞 4칸(서명, 구조 버전, 파일 버전 상위·하위)
+        return f"{fields[2] >> 16}.{fields[2] & 0xFFFF}.{fields[3] >> 16}.{fields[3] & 0xFFFF}"
+    except (UiError, OSError, ValueError, AttributeError):
+        return "확인 못함"
+
+
 def _click(main, at: tuple[int, int]) -> None:
     r = main.rectangle()
     mouse.click(coords=(r.left + at[0], r.top + at[1]))
@@ -201,10 +226,6 @@ def _set_filter(main, which: str) -> None:
         _click(main, CLICK_FILTER[which])
     if _dark_fraction(main.capture_as_image(), BOX_FILTER[which]) < 0.5:
         raise UiError(f"'{'전체' if which == 'all' else '안읽음'}' 필터로 바꾸지 못함")
-
-
-def _escape_keys(text: str) -> str:
-    return "".join("{" + c + "}" if c in "{}()+^%~" else c for c in text)
 
 
 # --- 방 열기·저장·닫기 -----------------------------------------------------------------------
@@ -289,28 +310,6 @@ def _export_selected(main, target: Path) -> tuple[bool, str]:
     return _save_and_close(main, room, target), title
 
 
-def _open_matching(main, title: str, max_results: int = 8):
-    """검색 결과를 위에서부터 열어 보며 방 제목이 title과 정확히 같은 방을 찾아 연 채로 돌려준다. 없으면 None.
-    사람 이름으로 검색하면 그 사람이 든 여러 방이 나오므로 첫 결과를 믿지 않는다(다른 방은 읽음 처리만 되고 저장하지 않는다)."""
-    previous = None
-    for _ in range(max_results):
-        sel = _read_selection(main)
-        if sel.band is None or sel.fp == previous:  # 결과가 없거나 선택이 더 내려가지 않는다(결과의 끝)
-            return None
-        previous = sel.fp
-        room = _open_row(main)
-        if room is None:
-            _recover(main)
-            return None
-        if room.window_text() == title:
-            return room
-        _close(room)
-        _focus_list(main)
-        keyboard.send_keys("{DOWN}")
-        time.sleep(0.4)
-    return None
-
-
 # --- 순회 ------------------------------------------------------------------------------------
 
 def _recheck_end(main, previous_fp: str) -> Selection | None:
@@ -333,8 +332,13 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     control = control or RunControl()
     main = _prepare(inbox)
     ensure_all_tab(main)
-    control.update("순회", rows=0)
     result = WalkResult()
+
+    def progress() -> None:
+        control.stage("walk", "순회", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread, failures=result.failures,
+                      unchanged=stop_rule.unchanged if stop_rule else 0, unchangedLimit=CONSECUTIVE, autoStop=bool(stop_rule and stop_rule.stop_before))
+
+    progress()
     _go_top(main, 0.3)
     _park_mouse(main)
 
@@ -368,17 +372,22 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
                     if stop_rule and stop_rule.observe(result.rows, newest_message_time_of_file(target)):
                         result.stopped_by_rule = True
+                        progress()  # 마지막 행도 진행 기록에 넣고 끝낸다
                         break
                 else:
-                    result.export_failures.append(title or f"행 {result.rows}")
+                    if title:
+                        result.export_failures.append(title)
+                        log(f"  실패(저장): 목록 {result.rows}번째 행 '{title}' (내보내기 파일을 저장하지 못함)")
+                    else:
+                        result.unopened += 1
+                        log(f"  실패(열기): 목록 {result.rows}번째 행 (기술적 이유로 방 이름은 확인 불가)")
                     if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
                         result.aborted = abort
+                        progress()
                         break
-            control.update("순회", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread,
-                           failures=len(result.export_failures), unchanged=stop_rule.unchanged if stop_rule else 0, unchangedLimit=CONSECUTIVE,
-                           autoStop=bool(stop_rule and stop_rule.stop_before))
+            progress()
             if result.rows % 25 == 0:
-                log(f"  {result.rows}행 처리 (내보냄 {len(result.exported)})")
+                log(f"  진행 중: {result.rows}행 확인 (내보냄 {len(result.exported)})")
             keyboard.send_keys("{DOWN}")
             time.sleep(0.25)
     finally:
@@ -397,10 +406,11 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
     main = _prepare(inbox)
     ensure_all_tab(main)
     result = UnreadResult()
+    control.stage("unread", "안읽은 방 읽기", attempts=0, exported=0, failures=0)
     _set_filter(main, "unread")
     streak, started = FailureStreak(), time.monotonic()
     try:
-        while len(result.exported) + len(result.export_failures) < max_rooms:
+        while len(result.exported) + result.failures < max_rooms:
             if max_seconds is not None and time.monotonic() - started >= max_seconds:
                 result.aborted = "시간 제한에 도달"
                 break
@@ -416,60 +426,27 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                     result.emptied = True
                     break
             result.rounds += 1
-            target = inbox / f"unread_{len(result.exported) + len(result.export_failures):05d}.txt"
+            target = inbox / f"unread_{len(result.exported) + result.failures:05d}.txt"
             ok, title = _export_selected(main, target)
             abort = streak.update(ok)
             if ok:
                 result.exported.append(target)
             else:
-                result.export_failures.append(title or "(열리지 않음)")
-                if abort:
-                    result.aborted = abort
-                    break
-            control.update("안읽은 방 읽기", exported=len(result.exported), failures=len(result.export_failures), rounds=result.rounds)
+                if title:
+                    result.export_failures.append(title)
+                    log(f"  실패(저장): 안읽음 {result.rounds}번째 시도 '{title}' (내보내기 파일을 저장하지 못함)")
+                else:
+                    result.unopened += 1
+                    log(f"  실패(열기): 안읽음 {result.rounds}번째 시도 (기술적 이유로 방 이름은 확인 불가)")
+            control.stage("unread", "안읽은 방 읽기", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
+            if abort:
+                result.aborted = abort
+                break
             if len(result.exported) % 10 == 0 and result.exported:
-                log(f"  안읽음 {len(result.exported)}개 처리")
+                log(f"  진행 중: 안읽음 {len(result.exported)}개 내보냄")
     finally:
         try:
             _set_filter(main, "all")
         except UiError:
             pass
-    return result
-
-
-def retry_and_export(inbox: Path, titles: list[str], log=print, control: RunControl | None = None) -> RetryResult:
-    """방 이름을 검색창에 입력하고 결과 중 제목이 정확히 같은 방을 열어 내보낸다(방을 하나씩 다시 찾는 용도).
-    그런 방이 없으면 저장하지 않고 '못 찾음'으로 남긴다. 사용자가 읽기를 승인했을 때만 호출한다."""
-    control = control or RunControl()
-    main = _prepare(inbox)
-    result = RetryResult()
-    streak = FailureStreak()
-    for i, title in enumerate(titles, 1):
-        if control.should_stop():
-            result.aborted = STOP_REASON
-            break
-        control.update("실패한 방 다시 시도", done=i - 1, total=len(titles), current=title)
-        ensure_all_tab(main)  # 열려 있는 검색창도 닫는다
-        _click(main, CLICK_SEARCH_ICON)
-        keyboard.send_keys(_escape_keys(title), with_spaces=True, pause=0.05)
-        time.sleep(1.5)
-        room = _open_matching(main, title)
-        if room is None:
-            result.not_found.append(title)
-            continue
-        ok = _save_and_close(main, room, inbox / f"retry_{i:05d}.txt")
-        abort = streak.update(ok)
-        if ok:
-            result.exported.append(inbox / f"retry_{i:05d}.txt")
-        else:
-            result.failed.append(title)
-            if abort:
-                result.aborted = abort
-                break
-        if i % 10 == 0:
-            log(f"  재시도 {i}/{len(titles)}")
-    try:
-        ensure_all_tab(main)
-    except UiError:
-        pass
     return result

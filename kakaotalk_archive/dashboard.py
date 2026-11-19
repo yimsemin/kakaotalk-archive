@@ -27,6 +27,7 @@ from .naming import is_local_id
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_BODY = 64 * 1024
+LOG_DIR = Path(__file__).resolve().parent.parent / "logs"  # 실행 로그 파일(프로젝트 폴더 안, git 제외)
 STATS_TTL = 60  # 집계는 방 수만큼 파일을 읽어 오래 걸리므로 이 시간(초)마다만 다시 한다
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".3gp", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}  # 미디어 중 이 확장자는 동영상, 나머지는 사진
 _VERIFY_LINE = re.compile(r"방 (\d+)개: 일치 (\d+), 의심 (\d+), 판정 불가 (\d+)")
@@ -48,8 +49,9 @@ def _verify_counts(path: Path) -> dict | None:
 def collect_status(archive: Path) -> dict:
     """작업별 상태(빠르게 읽는 것만). 파일이 없으면 해당 값은 None이다."""
     state = read_json(archive / "walk_state.json")
-    inbox = archive / "_inbox"
-    return {"archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"), "failed": len(state.get("failed", [])),
+    inbox, last = archive / "_inbox", state.get("lastRun")
+    return {"archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"),
+            "lastRun": {"rangeStart": last.get("rangeStart"), "stopped": last.get("stopped", False), "failed": len(last.get("failed", [])) + last.get("unopened", 0)} if last else None,
             "pendingExports": len(list(inbox.glob("*.txt"))) if inbox.exists() else 0,
             "snapshotAt": _mtime(archive / "cloud_snapshot.json"), "syncAt": _mtime(archive / "sync_state.json"),
             "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / "verify.md")}
@@ -123,7 +125,7 @@ class Dashboard:
     def __init__(self, archive: Path, config: Path) -> None:
         self.archive, self.config = archive, config
         self.token = secrets.token_urlsafe(24)
-        self.runner = JobRunner(archive)
+        self.runner = JobRunner(archive, LOG_DIR)
         self.stats = StatsCache(archive)
         self.opener = open_folder
         self.quit_event = threading.Event()

@@ -18,6 +18,13 @@ class Report:
     merged_local: int = 0  # 클라우드 방으로 합쳐 정리한 PC ID 폴더 수
     uncertain: list[tuple[str, str]] = field(default_factory=list)  # (제목, PC 방 ID) 이름이 같은 PC 방이 여럿이라 이름만으로 맞춘 매칭이 불확실한 방
 
+    def summary(self) -> str:
+        """화면 로그용 한 줄 요약. 0건인 항목은 빼고, 자세한 내용은 report.md로 안내한다."""
+        parts = [f"저장 {len(self.saved)}개 방(새 메시지 {sum(s[2] for s in self.saved)}건)"]
+        parts += [f"{label} {n}" for label, n in (("PC 전용 저장", len(self.local)), ("저장 못함", len(self.skipped)), ("내용 없어 건너뜀", len(self.empty)),
+                                                  ("매칭 불확실", len(self.uncertain)), ("설정으로 제외", len(self.excluded))) if n]
+        return f"백업 갱신: {' · '.join(parts)}. 자세한 내용은 archive/report.md"
+
     def markdown(self) -> str:
         out = [f"# 백업 보고서 ({datetime.now():%Y-%m-%d %H:%M})", ""]
         out.append(f"- 저장 {len(self.saved)}개 방, 새 메시지 {sum(s[2] for s in self.saved)}건")

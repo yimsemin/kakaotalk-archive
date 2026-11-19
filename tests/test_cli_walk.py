@@ -17,18 +17,28 @@ class FakeWalk:
     exported: list = field(default_factory=lambda: [Path("a")])
     skipped_unread: int = 0
     export_failures: list = field(default_factory=list)
+    unopened: int = 0
     finished: bool = True
     stopped_by_rule: bool = False
     aborted: str = ""
+
+    @property
+    def failures(self):
+        return len(self.export_failures) + self.unopened
 
 
 @dataclass
 class FakeUnread:
     exported: list = field(default_factory=lambda: [Path("u")])
     export_failures: list = field(default_factory=list)
+    unopened: int = 0
     rounds: int = 1
     emptied: bool = True
     aborted: str = ""
+
+    @property
+    def failures(self):
+        return len(self.export_failures) + self.unopened
 
 
 @pytest.fixture
@@ -52,12 +62,8 @@ def run(tmp_path, monkeypatch):
         calls["unread"].append(True)
         return behavior["unread"]
 
-    def retry_and_export(inbox, titles, log=print, control=None):
-        calls["retry"] = titles
-        return types.SimpleNamespace(exported=[], not_found=["B"], failed=[], aborted="")
-
     fake.UiError, fake.walk_and_export, fake.read_unread_and_export = UiError, walk_and_export, read_unread_and_export
-    fake.retry_and_export = retry_and_export
+    fake.kakaotalk_version = lambda: "26.10.0.5364"
     monkeypatch.setitem(sys.modules, "kakaotalk_archive.ui", fake)
     snap = tmp_path / "snap.json"
     snap.write_text(json.dumps({"rooms": []}), encoding="utf-8")
@@ -98,21 +104,20 @@ def test_incomplete_or_aborted_pass_is_not_recorded_and_exits_with_error(run):
     go, calls, behavior, archive = run
     behavior["walk"] = FakeWalk(finished=False, aborted="연속 실패")
     assert go() == 2
-    assert not (archive / "walk_state.json").exists()
+    assert "coveredThrough" not in state(archive)
     behavior["walk"] = FakeWalk(finished=False)  # --limit/--max-minutes로 끊긴 순회
-    assert go() == 0 and not (archive / "walk_state.json").exists()
+    assert go() == 0 and "coveredThrough" not in state(archive)
 
 
 def test_unread_flows(run, capsys):
     go, calls, behavior, archive = run
     behavior["walk"] = FakeWalk(skipped_unread=3)
     assert go() == 0 and not calls["unread"]  # 기본은 안읽음을 읽지 않고 알리기만 한다
-    assert "--only-unread" in capsys.readouterr().out
+    assert "--read-unread" in capsys.readouterr().out
 
     assert go("--only-unread") == 0 and len(calls["walk"]) == 1 and len(calls["unread"]) == 1  # 안읽음만
     assert go("--read-unread") == 0 and len(calls["walk"]) == 2 and len(calls["unread"]) == 2  # 일반 순회 뒤 안읽음
-    out = capsys.readouterr().out
-    assert "폰이나 다른 기기" in out  # 읽는 동안 다른 곳에서 읽지 말라는 안내
+    assert "실행 전 확인" not in capsys.readouterr().out  # --yes면 안내문은 로그에 남기지 않는다
 
     behavior["unread"] = FakeUnread(emptied=False, aborted="연속 실패")
     assert go("--only-unread") == 2
@@ -124,9 +129,21 @@ def test_user_stop_skips_unread_phase_keeps_saved_exports_and_leaves_the_baselin
     behavior["press_stop"] = True
     assert go("--read-unread") == 2
     assert not calls["unread"]  # 멈춘 뒤에는 안읽은 방을 열지 않는다
-    assert not (archive / "walk_state.json").exists()  # 끝까지 보지 않았으므로 기준 시각을 옮기지 않는다
+    assert "coveredThrough" not in state(archive)  # 끝까지 보지 않았으므로 기준 시각을 옮기지 않는다
     progress = json.loads((archive / "progress.json").read_text(encoding="utf-8"))
     assert progress["state"] == "finished" and progress["exitCode"] == 2
+
+
+def test_notice_is_shown_only_when_asking_for_confirmation(run, monkeypatch, capsys):
+    go, calls, behavior, archive = run
+    go("--read-unread", "--limit", "3")
+    out = capsys.readouterr().out
+    assert "설정: 지난번 이후 · 안읽은 방도 읽기 · 최대 3방" in out and "실행 전 확인" not in out
+
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    assert cli.main(["--archive", str(archive), "--config", "none.toml", "run", "--cloud", str(archive.parent / "snap.json"), "--read-unread"]) == 0
+    out = capsys.readouterr().out
+    assert "실행 전 확인" in out and "폰이나 다른 기기" in out and "휴대폰이나 다른 기기" in out
 
 
 def test_inbox_only_exports_without_updating_the_backup_but_records_failures(run, capsys):
@@ -134,18 +151,46 @@ def test_inbox_only_exports_without_updating_the_backup_but_records_failures(run
     behavior["walk"] = FakeWalk(export_failures=["A"])
     assert go("--inbox-only") == 0
     assert not (archive / "report.md").exists() and not (archive / "index.md").exists()  # 저장(매칭·병합)은 하지 않는다
-    assert state(archive)["failed"] == ["A"]
-    assert "백업은 갱신하지 않았습니다" in capsys.readouterr().out
+    assert state(archive)["lastRun"]["failed"] == ["A"]
+    assert "[저장] 건너뜀 (백업은 갱신하지 않음)" in capsys.readouterr().out
 
 
-def test_retry_failed_searches_only_recorded_names_and_keeps_unfound_ones(run):
+def test_last_run_records_range_and_failures_and_a_new_run_clears_them(run, capsys):
     go, calls, behavior, archive = run
-    behavior["walk"] = FakeWalk(export_failures=["A", "B", "행 7"])
-    go()
-    assert state(archive)["failed"] == ["A", "B", "행 7"]
-    assert go("--retry-failed") == 0
-    assert calls["retry"] == ["A", "B"] and len(calls["walk"]) == 1  # 순회는 하지 않고, 이름 없는 항목은 검색하지 않는다
-    assert state(archive)["failed"] == ["A", "B", "행 7"]
+    go()  # 기준 시각을 먼저 만든다(기간 지정은 기준 시각보다 깊이 내려갈 때만 기준 시각을 옮긴다)
+    behavior["walk"] = FakeWalk(export_failures=["A"], unopened=2)
+    assert go("--since", "2026-01-01") == 0
+    assert state(archive)["lastRun"] | {"startedAt": ""} == {"startedAt": "", "rangeStart": "2026-01-01", "stopped": False, "failed": ["A"], "unopened": 2}
+    out = capsys.readouterr().out
+    assert "저장하지 못한 방: A" in out and "run --since 2026-01-01" in out and "실패 3건(열기 2 · 저장 1)" in out
+    covered = datetime.fromisoformat(state(archive)["coveredThrough"])
+    assert covered > datetime.now() - timedelta(minutes=5)  # 실패가 있어도 기준 시각은 옮긴다(실패는 '지난 실행 구간'으로 다시 한다)
+
+    behavior["walk"] = FakeWalk()  # 새로 돌리면 이전 실패는 사라진다
+    assert go() == 0
+    last = state(archive)["lastRun"]
+    assert last["failed"] == [] and last["unopened"] == 0 and last["rangeStart"] == (covered - timedelta(minutes=2)).date().isoformat()  # 이번 구간은 지난번 기준 시각부터
+
+
+def test_stopped_run_keeps_the_range_it_was_asked_to_cover(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(finished=False, aborted="사용자가 멈춤")
+    behavior["press_stop"] = True
+    assert go("--since", "2026-01-01") == 2
+    last = state(archive)["lastRun"]
+    assert last["stopped"] is True and last["rangeStart"] == "2026-01-01"  # 멈춘 지점이 아니라 처음 정한 구간
+
+    behavior["press_stop"] = False
+    behavior["walk"] = FakeWalk()
+    assert go("--since", "2026-01-01") == 0  # '지난 실행 구간'으로 다시 돌린 것과 같다
+    assert state(archive)["lastRun"]["stopped"] is False
+
+
+def test_only_unread_run_keeps_the_previous_range(run):
+    go, calls, behavior, archive = run
+    go("--since", "2026-01-01")
+    assert go("--only-unread") == 0
+    assert state(archive)["lastRun"]["rangeStart"] == "2026-01-01"
 
 
 def test_default_cloud_path_is_inside_the_archive_and_bad_config_stops_with_a_message(tmp_path, capsys):
@@ -178,3 +223,47 @@ def test_snapshot_defaults_to_a_file_inside_the_archive(tmp_path, monkeypatch):
     monkeypatch.setattr("kakaotalk_archive.cloud.collect_snapshot", fake_collect)
     assert cli.main(["--archive", str(tmp_path / "a"), "snapshot"]) == 0
     assert seen["out"] == tmp_path / "a" / "cloud_snapshot.json"
+
+
+def progress(archive):
+    return json.loads((archive / "progress.json").read_text(encoding="utf-8"))
+
+
+def test_log_has_start_end_versions_phases_and_a_clear_normal_ending(run, capsys):
+    go, calls, behavior, archive = run
+    go()
+    behavior["walk"] = FakeWalk(rows=28, exported=[Path("a")] * 21, skipped_unread=7, finished=False, stopped_by_rule=True, unopened=1)
+    behavior["unread"] = FakeUnread(exported=[Path("u")] * 7, unopened=4, rounds=11)
+    capsys.readouterr()
+    assert go("--read-unread") == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    for expected in ("시작 (", "설정: 지난번 이후 · 안읽은 방도 읽기", "카카오톡 PC 버전: 26.10.0.5364",
+                     "[목록 순회] 시작", "목록 순회 28행 완료 (내보냄 21 · 안읽어서 건너뜀 7), 실패 1건(열기 1)", "[목록 순회] 끝 (정상 종료 — 기준 시각 이전의 방이 연달아 나옴)",
+                     "[안읽은 방 읽기] 시작", "안읽은 방 읽기 11번 시도 완료 (내보냄 7), 실패 4건(열기 4)", "[안읽은 방 읽기] 끝 (정상 종료 — 안읽음 탭이 비었음)",
+                     "[저장] 시작", "[저장] 끝 (정상 종료)", "결과: 내보낸 방 28개 · 실패 5건 (순회 열지 못함 1; 안읽음 열지 못함 4)", "종료 (소요 "):
+        assert any(line.startswith(expected) for line in lines), expected  # 단계의 시작·끝 줄은 짧게, 숫자 세부는 그 앞의 별도 줄에 둔다
+    assert "멈춘 이유" not in out and "건너뛰었습니다" not in out
+    outcome = progress(archive)["outcome"]
+    assert outcome["kind"] == "ok" and outcome["text"].startswith("정상 종료 — 기준 시각 이전의 방이")
+
+
+def test_outcome_kinds_for_stop_limit_and_abort(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(finished=False)  # 최대 방 수·시간 제한
+    go("--limit", "3")
+    assert progress(archive)["outcome"]["kind"] == "limit"
+    behavior["walk"] = FakeWalk(finished=False, aborted="방 열기·저장이 연속 5번 실패해 중단")
+    go()
+    assert progress(archive)["outcome"] == {"kind": "aborted", "text": "중단 — 방 열기·저장이 연속 5번 실패해 중단"}
+    behavior["walk"] = FakeWalk(finished=False, aborted="사용자가 멈춤")
+    behavior["press_stop"] = True
+    go()
+    assert progress(archive)["outcome"]["kind"] == "stopped"
+
+
+def test_unread_not_emptied_is_reported_as_an_abort_with_its_reason(run):
+    go, calls, behavior, archive = run
+    behavior["unread"] = FakeUnread(emptied=False, aborted="시간 제한에 도달")
+    assert go("--read-unread") == 2
+    assert progress(archive)["outcome"] == {"kind": "aborted", "text": "일부 미완료 — 시간 제한에 도달"}

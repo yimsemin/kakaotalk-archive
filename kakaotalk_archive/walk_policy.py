@@ -62,23 +62,41 @@ def covered_through(state: dict) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def record_failures(archive: Path, failed: list[str], saved_titles: set[str]) -> list[str]:
-    """내보내기에 실패한 방 이름을 walk_state.json의 failed에 쌓고, 이번에 저장된 방은 뺀다. 남은 목록을 돌려준다."""
+KEEP = object()  # record_run_start에서 이전 실행의 구간을 그대로 두라는 뜻
+
+
+def range_start_of(stop_before: datetime | None) -> str | None:
+    """실행이 내려가려던 구간의 시작 날짜. None은 목록 전체."""
+    return stop_before.date().isoformat() if stop_before else None
+
+
+def record_run_start(archive: Path, range_start) -> None:
+    """새 실행을 시작하며 '지난 실행' 기록을 새로 쓴다. 이전 실행의 실패는 여기서 지워진다.
+    range_start: 이번 실행이 내려가려는 구간의 시작 날짜(None은 전체, KEEP은 이전 값 유지: 안읽은 방만 읽는 실행은 구간이 없다)."""
     state = load_state(archive)
-    if not failed and "failed" not in state:
-        return []
-    remaining = sorted((set(state.get("failed", [])) | set(failed)) - saved_titles)
-    state["failed"] = remaining
+    state.pop("failed", None)  # 예전 형식(방 이름·행 번호 목록)
+    previous = state.get("lastRun", {})
+    state["lastRun"] = {"startedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+                        "rangeStart": previous.get("rangeStart") if range_start is KEEP else range_start,
+                        "stopped": False, "failed": [], "unopened": 0}
     write_json(archive / "walk_state.json", state)
-    return remaining
 
 
-def record_pass(archive: Path, state: dict, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
+def record_run_end(archive: Path, stopped: bool, failed: list[str], unopened: int) -> None:
+    """실행 결과(멈췄는지, 저장하지 못한 방의 이름, 열지 못한 행 수)를 '지난 실행'에 적는다."""
+    state = load_state(archive)
+    if "lastRun" in state:
+        state["lastRun"].update(stopped=stopped, failed=sorted(set(failed)), unopened=unopened)
+        write_json(archive / "walk_state.json", state)
+
+
+def record_pass(archive: Path, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
     """순회가 끝나면 기준 시각을 갱신한다. 갱신했으면 True.
     목록 끝까지 갔거나 멈춤 규칙으로 끝난 순회만 인정한다. 기간 지정 순회는 지난 기준 시각보다 깊이 내려갔을 때만 인정한다
     (그보다 얕으면 그 아래 방은 확인하지 않았으므로 기준 시각을 앞으로 옮길 수 없다)."""
     if not completed:
         return False
+    state = load_state(archive)
     previous = covered_through(state)
     if since is not None and not full and (previous is None or since > previous):
         return False
