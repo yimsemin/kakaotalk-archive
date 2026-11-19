@@ -40,6 +40,20 @@ def test_unread_badge_is_found_only_inside_the_selected_band():
     assert not ui._is_unread(screen(band, badge_at=400), band)  # 다른 행의 배지
 
 
+def test_screen_captured_at_125_percent_reads_like_100_percent():
+    """배율이 125%이면 이미지가 1.25배 크게 찍힌다. 100% 크기로 줄이면 선택 띠·안읽음 배지를 같은 코드로 읽는다."""
+    band = (200, 269)
+    big = screen(band, badge_at=210).resize((round(W * 1.25), round(H * 1.25)), Image.NEAREST)
+    img = ui._to_baseline(big, 1.25)
+    assert img.size == (W, H)
+    found = ui._selected_band(img)
+    assert found is not None and abs(found[0] - band[0]) <= 1 and abs(found[1] - band[1]) <= 1
+    assert ui._is_unread(img, found)
+    plain = ui._to_baseline(screen(band).resize((round(W * 1.25), round(H * 1.25)), Image.NEAREST), 1.25)
+    assert not ui._is_unread(plain, ui._selected_band(plain))
+    assert ui._to_baseline(screen(band), 1) is not None  # 100%는 그대로
+
+
 def test_fingerprint_changes_with_the_row_content_not_its_position():
     a = screen((200, 239), badge_at=210)
     same_row_elsewhere = screen((300, 339), badge_at=310)
