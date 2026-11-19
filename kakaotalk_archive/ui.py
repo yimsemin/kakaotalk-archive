@@ -8,10 +8,12 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from PIL import Image
 from pywinauto import Desktop, keyboard, mouse
 
 from .control import STOP_REASON, RunControl
@@ -22,6 +24,9 @@ WM_CLOSE = 0x0010
 ROOM_CLASS = "EVA_Window_Dblclk"
 LIST_CLASS = "EVA_VH_ListControl_Dblclk"
 SAVE_DIALOG_TITLE = "다른 이름으로 저장"
+
+BASE_WIDTH = 392  # 아래 좌표를 확인한 창 폭(배율 100%의 픽셀). 실행 때 모니터 배율만큼 곱한 폭으로 창을 맞춘다
+_scale = 1.0  # 메인 창이 있는 모니터의 배율(1.0 = 100%). 클릭 좌표는 곱하고 화면 이미지는 나눠 100% 기준으로 환산한다
 
 # 화면 좌표: 창 모서리 기준 고정 오프셋(창 폭 392px, 배율 100%에서 확인). 클릭 지점은 (x, y), 검사 영역은 (왼, 위, 오른, 아래).
 CLICK_CHAT_ICON = (32, 117)  # 왼쪽 칼럼의 채팅 아이콘(이미 채팅 탭이어도 무해)
@@ -131,19 +136,81 @@ def _fingerprint(img, band) -> str:
     return hashlib.md5(img.crop((66, band[0], img.size[0] - 5, band[1] + 1)).tobytes()).hexdigest()
 
 
+def _to_baseline(img, scale: float):
+    """배율 scale로 찍힌 화면 이미지를 100% 크기로 줄인다(좌표 상수와 화면 분석이 100% 기준이다)."""
+    if scale == 1:
+        return img
+    return img.resize((round(img.width / scale), round(img.height / scale)), Image.LANCZOS)
+
+
+def _capture(main):
+    return _to_baseline(main.capture_as_image(), _scale)
+
+
 def _read_selection(main) -> Selection:
-    img = main.capture_as_image()
+    img = _capture(main)
     band = _selected_band(img)
     return Selection(img, band, _fingerprint(img, band) if band else None)
 
 
 # --- 창·키보드 조작 --------------------------------------------------------------------------
 
-def _prepare(inbox: Path):
-    """순회 시작 준비: DPI 설정, 내보내기 폴더, 카카오톡 메인 창."""
+@contextmanager
+def _kakaotalk_window(inbox: Path, log):
+    """순회 준비(DPI 설정, 내보내기 폴더, 메인 창 폭 맞춤)를 하고 메인 창을 내준다. 끝나면 창을 원래 위치·크기로 되돌린다."""
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     inbox.mkdir(parents=True, exist_ok=True)
-    return _main_window()
+    main = _main_window()
+    restore = _fit_window(main, log)
+    try:
+        yield main
+    finally:
+        restore()
+
+
+def _monitor_scale(main) -> float:
+    """메인 창이 있는 모니터의 배율(1.0 = 100%). 읽지 못하면 1.0."""
+    user32 = ctypes.windll.user32
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    monitor = user32.MonitorFromWindow(main.handle, 2)  # MONITOR_DEFAULTTONEAREST
+    dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
+    if ctypes.windll.shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) != 0 or not dpi_x.value:  # 0 = 유효 DPI
+        return 1.0
+    return dpi_x.value / 96
+
+
+def _fit_window(main, log):
+    """창 폭을 좌표를 확인한 폭(배율만큼 환산)으로 맞추고, 원래대로 되돌리는 함수를 돌려준다. 맞추지 못하면 경고만 남기고 이어간다."""
+    global _scale
+    user32 = ctypes.windll.user32
+    _scale = _monitor_scale(main)
+    was_zoomed = bool(user32.IsZoomed(main.handle))
+    if was_zoomed or user32.IsIconic(main.handle):
+        user32.ShowWindow(main.handle, 9)  # SW_RESTORE: 최대화·최소화 상태에서는 크기를 맞출 수 없다
+        time.sleep(0.5)
+    r = main.rectangle()
+    left, top, width, height = r.left, r.top, r.width(), r.height()
+    target = round(BASE_WIDTH * _scale)
+    if width != target:
+        user32.MoveWindow(main.handle, left, top, target, height, True)
+        time.sleep(0.8)
+    actual = main.rectangle().width()
+    percent = round(_scale * 100)
+    if actual == target:
+        log(f"  카카오톡 창: 배율 {percent}%, 폭 {actual}px" + (f"로 맞춤(원래 {width}px)" if width != target else ""))
+    else:
+        log(f"  경고: 카카오톡 창 폭을 {target}px(배율 {percent}%)로 맞추지 못함(현재 {actual}px). 클릭 위치가 어긋나 실패할 수 있음")
+
+    def restore() -> None:
+        user32.MoveWindow(main.handle, left, top, width, height, True)
+        if was_zoomed:
+            user32.ShowWindow(main.handle, 3)  # SW_MAXIMIZE
+        time.sleep(0.5)
+        now = main.rectangle()
+        if not was_zoomed and (now.width(), now.height()) != (width, height):  # 카카오톡이 아주 큰 크기 요청을 그대로 받지 않는다
+            log(f"  알림: 카카오톡 창을 원래 크기({width}×{height})로 되돌리지 못함(현재 {now.width()}×{now.height()})")
+
+    return restore
 
 
 def _main_window():
@@ -178,14 +245,14 @@ def kakaotalk_version() -> str:
 
 def _click(main, at: tuple[int, int]) -> None:
     r = main.rectangle()
-    mouse.click(coords=(r.left + at[0], r.top + at[1]))
+    mouse.click(coords=(r.left + round(at[0] * _scale), r.top + round(at[1] * _scale)))
     time.sleep(0.8)
 
 
 def _park_mouse(main) -> None:
     """호버 띠가 생기지 않게 마우스를 목록 밖으로 치운다."""
     r = main.rectangle()
-    mouse.move(coords=(r.left + 30, r.top + 700))
+    mouse.move(coords=(r.left + round(30 * _scale), r.top + round(700 * _scale)))
 
 
 def _wait(predicate, timeout: float, step: float = 0.2):
@@ -219,28 +286,28 @@ def ensure_all_tab(main) -> None:
     main.set_focus()
     time.sleep(0.5)
     _click(main, CLICK_CHAT_ICON)
-    img = main.capture_as_image()
+    img = _capture(main)
     if _dark_fraction(img, BOX_SEARCH_TEXT) > 0.03:  # 검색어가 입력된 검색창(필터 줄이 사라진 상태): 오른쪽 X로 닫는다
         _click(main, CLICK_SEARCH_CLOSE)
-        img = main.capture_as_image()
+        img = _capture(main)
     if _dark_fraction(img, BOX_LIST_SHIFTED) > 0.5 and _dark_fraction(img, BOX_FILTER["all"]) < 0.3:
         _click(main, CLICK_SEARCH_CLOSE)  # 검색창이 열려 있으면 레이아웃이 아래로 밀려 좌표가 어긋난다: 오른쪽의 X로 닫는다
-        img = main.capture_as_image()
+        img = _capture(main)
     if _dark_fraction(img, BOX_CHAT_TAB) < 0.1 or _dark_fraction(img, BOX_OPEN_CHAT_TAB) > 0.05:
         _click(main, CLICK_CHAT_TAB)
-        img = main.capture_as_image()
+        img = _capture(main)
     if _dark_fraction(img, BOX_FILTER["all"]) < 0.5:
         _click(main, CLICK_FILTER["all"])
-        img = main.capture_as_image()
+        img = _capture(main)
     if _dark_fraction(img, BOX_CHAT_TAB) < 0.1 or _dark_fraction(img, BOX_FILTER["all"]) < 0.5:
         raise UiError("'채팅 - 전체' 탭으로 맞추지 못함 (창 크기·배율이 기준과 다름)")
 
 
 def _set_filter(main, which: str) -> None:
     """'전체' 또는 '안읽음' 필터로 바꾼다. 맞추지 못하면 UiError."""
-    if _dark_fraction(main.capture_as_image(), BOX_FILTER[which]) < 0.5:
+    if _dark_fraction(_capture(main), BOX_FILTER[which]) < 0.5:
         _click(main, CLICK_FILTER[which])
-    if _dark_fraction(main.capture_as_image(), BOX_FILTER[which]) < 0.5:
+    if _dark_fraction(_capture(main), BOX_FILTER[which]) < 0.5:
         raise UiError(f"'{'전체' if which == 'all' else '안읽음'}' 필터로 바꾸지 못함")
 
 
@@ -381,67 +448,67 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     stop_rule이 있으면 내보낸 방의 가장 최근 메시지 시각으로 어디서 멈출지 판단한다(없으면 끝까지).
     control이 있으면 진행 상황을 기록하고, 멈춤 신호가 오면 처리 중이던 방까지 마치고 멈춘다."""
     control = control or RunControl()
-    main = _prepare(inbox)
-    ensure_all_tab(main)
-    result = WalkResult()
+    with _kakaotalk_window(inbox, log) as main:
+        ensure_all_tab(main)
+        result = WalkResult()
 
-    def progress() -> None:
-        control.stage("walk", "순회", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread, failures=result.failures,
-                      unchanged=stop_rule.unchanged if stop_rule else 0, unchangedLimit=CONSECUTIVE, autoStop=bool(stop_rule and stop_rule.stop_before))
+        def progress() -> None:
+            control.stage("walk", "순회", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread, failures=result.failures,
+                          unchanged=stop_rule.unchanged if stop_rule else 0, unchangedLimit=CONSECUTIVE, autoStop=bool(stop_rule and stop_rule.stop_before))
 
-    progress()
-    _go_top(main, 0.3)
-    _park_mouse(main)
+        progress()
+        _go_top(main, 0.3)
+        _park_mouse(main)
 
-    previous_fp = None
-    streak = FailureStreak()
-    try:
-        started = time.monotonic()
-        while (limit is None or result.rows < limit) and (max_seconds is None or time.monotonic() - started < max_seconds):
-            if control.should_stop():
-                result.aborted = STOP_REASON
-                break
-            sel = _read_selection(main)
-            if sel.band is None:
-                raise UiError(f"{result.rows}번째 행에서 선택 띠를 찾지 못함")
-            if sel.fp == previous_fp:
-                sel = _recheck_end(main, previous_fp)
-                if sel is None:
-                    result.finished = True
-                    break
-            previous_fp = sel.fp
-            result.rows += 1
-
-            if _is_unread(sel.img, sel.band):
-                result.skipped_unread += 1
-            else:
-                target = inbox / f"{result.rows:05d}.txt"
-                ok, title, note = _export_selected(main, target)
-                _park_mouse(main)
-                abort = streak.update(ok)
-                if ok:
-                    result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
-                    if stop_rule and stop_rule.observe(result.rows, newest_message_time_of_file(target)):
-                        result.stopped_by_rule = True
-                        progress()  # 마지막 행도 진행 기록에 넣고 끝낸다
-                        break
-                else:
-                    result.record_failure(title, note, f"목록 {result.rows}번째 행", log)
-                    if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
-                        result.aborted = abort
-                        progress()
-                        break
-            progress()
-            if result.rows % 25 == 0:
-                log(f"  진행 중: {result.rows}행 확인 (내보냄 {len(result.exported)})")
-            keyboard.send_keys("{DOWN}")
-            time.sleep(0.25)
-    finally:
+        previous_fp = None
+        streak = FailureStreak()
         try:
-            _go_top(main, 0)  # 다음 실행이 끝에서 시작하지 않게 맨 위로 돌린다
-        except UiError:
-            pass
-    return result
+            started = time.monotonic()
+            while (limit is None or result.rows < limit) and (max_seconds is None or time.monotonic() - started < max_seconds):
+                if control.should_stop():
+                    result.aborted = STOP_REASON
+                    break
+                sel = _read_selection(main)
+                if sel.band is None:
+                    raise UiError(f"{result.rows}번째 행에서 선택 띠를 찾지 못함")
+                if sel.fp == previous_fp:
+                    sel = _recheck_end(main, previous_fp)
+                    if sel is None:
+                        result.finished = True
+                        break
+                previous_fp = sel.fp
+                result.rows += 1
+
+                if _is_unread(sel.img, sel.band):
+                    result.skipped_unread += 1
+                else:
+                    target = inbox / f"{result.rows:05d}.txt"
+                    ok, title, note = _export_selected(main, target)
+                    _park_mouse(main)
+                    abort = streak.update(ok)
+                    if ok:
+                        result.exported.append(target)  # 순서가 바뀌어 다시 만난 방은 처리 단계에서 합친다
+                        if stop_rule and stop_rule.observe(result.rows, newest_message_time_of_file(target)):
+                            result.stopped_by_rule = True
+                            progress()  # 마지막 행도 진행 기록에 넣고 끝낸다
+                            break
+                    else:
+                        result.record_failure(title, note, f"목록 {result.rows}번째 행", log)
+                        if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
+                            result.aborted = abort
+                            progress()
+                            break
+                progress()
+                if result.rows % 25 == 0:
+                    log(f"  진행 중: {result.rows}행 확인 (내보냄 {len(result.exported)})")
+                keyboard.send_keys("{DOWN}")
+                time.sleep(0.25)
+        finally:
+            try:
+                _go_top(main, 0)  # 다음 실행이 끝에서 시작하지 않게 맨 위로 돌린다
+            except UiError:
+                pass
+        return result
 
 
 def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = None, max_rooms: int = 1000,
@@ -449,45 +516,45 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
     """안읽음 탭의 방을 위에서부터 하나씩 열어(읽음 처리됨) 내보낸다. 탭이 빌 때까지 반복하고, 비었다고 본 뒤에도
     잠시 기다려 새 대화가 오면 다시 위에서부터 처리한다. 사용자가 읽기를 승인했을 때만 호출한다."""
     control = control or RunControl()
-    main = _prepare(inbox)
-    ensure_all_tab(main)
-    result = UnreadResult()
-    control.stage("unread", "안읽은 방 읽기", attempts=0, exported=0, failures=0)
-    _set_filter(main, "unread")
-    streak, started = FailureStreak(), time.monotonic()
-    try:
-        while len(result.exported) + result.failures < max_rooms:
-            if max_seconds is not None and time.monotonic() - started >= max_seconds:
-                result.aborted = "시간 제한에 도달"
-                break
-            if control.should_stop():
-                result.aborted = STOP_REASON
-                break
-            _go_top(main)
-            _park_mouse(main)
-            if _read_selection(main).band is None:  # 비었다. 그 사이 새 대화가 왔는지 한 번 더 본다
-                time.sleep(5)
-                _go_top(main)
-                if _read_selection(main).band is None:
-                    result.emptied = True
-                    break
-            result.rounds += 1
-            target = inbox / f"unread_{len(result.exported) + result.failures:05d}.txt"
-            ok, title, note = _export_selected(main, target)
-            abort = streak.update(ok)
-            if ok:
-                result.exported.append(target)
-            else:
-                result.record_failure(title, note, f"안읽음 {result.rounds}번째 시도", log)
-            control.stage("unread", "안읽은 방 읽기", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
-            if abort:
-                result.aborted = abort
-                break
-            if len(result.exported) % 10 == 0 and result.exported:
-                log(f"  진행 중: 안읽음 {len(result.exported)}개 내보냄")
-    finally:
+    with _kakaotalk_window(inbox, log) as main:
+        ensure_all_tab(main)
+        result = UnreadResult()
+        control.stage("unread", "안읽은 방 읽기", attempts=0, exported=0, failures=0)
+        _set_filter(main, "unread")
+        streak, started = FailureStreak(), time.monotonic()
         try:
-            _set_filter(main, "all")
-        except UiError:
-            pass
-    return result
+            while len(result.exported) + result.failures < max_rooms:
+                if max_seconds is not None and time.monotonic() - started >= max_seconds:
+                    result.aborted = "시간 제한에 도달"
+                    break
+                if control.should_stop():
+                    result.aborted = STOP_REASON
+                    break
+                _go_top(main)
+                _park_mouse(main)
+                if _read_selection(main).band is None:  # 비었다. 그 사이 새 대화가 왔는지 한 번 더 본다
+                    time.sleep(5)
+                    _go_top(main)
+                    if _read_selection(main).band is None:
+                        result.emptied = True
+                        break
+                result.rounds += 1
+                target = inbox / f"unread_{len(result.exported) + result.failures:05d}.txt"
+                ok, title, note = _export_selected(main, target)
+                abort = streak.update(ok)
+                if ok:
+                    result.exported.append(target)
+                else:
+                    result.record_failure(title, note, f"안읽음 {result.rounds}번째 시도", log)
+                control.stage("unread", "안읽은 방 읽기", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
+                if abort:
+                    result.aborted = abort
+                    break
+                if len(result.exported) % 10 == 0 and result.exported:
+                    log(f"  진행 중: 안읽음 {len(result.exported)}개 내보냄")
+        finally:
+            try:
+                _set_filter(main, "all")
+            except UiError:
+                pass
+        return result
