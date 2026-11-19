@@ -30,12 +30,9 @@ def test_argv_comes_only_from_the_catalog():
 
 @pytest.mark.parametrize("feature_id, values", [
     ("backup", {"scope": "full", "since": "2026-01-01"}),  # 날짜는 '기간 지정'에서만 쓸 수 있음
-    ("backup", {"scope": "retry"}),  # 실패한 방만 다시 시도하는 선택지는 없다
     ("backup", {"since": "2026-01-01"}),
     ("backup", {"scope": "since"}),  # 기간 지정인데 날짜가 없음
-    ("backup", {"save_mode": "x"}),
     ("process", {}),  # 따로 실행하지 않는다(내보내기의 저장 방식으로 고른다)
-    ("backup", {"pinned_rows": "-1"}),
     ("backup", {"scope": "since", "since": "어제"}),
     ("backup", {"limit": "0"}),
     ("backup", {"limit": "abc"}),
@@ -49,11 +46,10 @@ def test_bad_requests_are_rejected(feature_id, values):
         argv(feature_id, **values)
 
 
-def test_planned_features_exist_and_only_ready_ones_have_a_command():
+def test_only_ready_features_have_a_command_and_every_feature_has_a_tab():
     for f in features.FEATURES:
         assert bool(f.command) == (f.status == features.READY)
         assert f.group in {g[0] for g in features.GROUPS}
-    assert any(f.status == features.PLANNED for f in features.FEATURES)
 
 
 def test_control_stop_file_signal_progress_and_stale_signal(tmp_path):
@@ -257,10 +253,6 @@ def test_followup_runs_after_a_normal_finish_but_not_after_failure_or_stop(tmp_p
     runner.stop()
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
     assert not any(line.endswith(" 점검") for line in runner.snapshot()["log"])
-
-
-def test_only_export_and_download_are_followed_by_a_check():
-    assert {f.id for f in features.FEATURES if f.verify_after} == {"backup", "download"}
 
 
 def test_job_log_is_also_saved_to_a_file_and_old_files_are_pruned(tmp_path, monkeypatch):

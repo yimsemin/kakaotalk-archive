@@ -1,4 +1,4 @@
-"""카카오톡 없이 합성 화면 이미지로 화면 읽기 함수(선택 띠·안읽음 배지·지문)를 시험한다."""
+"""카카오톡 없이 합성 화면 이미지로 화면 읽기 함수(선택 띠·안읽음 배지·지문)와 내보내기 결과 집계를 시험한다."""
 import pytest
 
 pytest.importorskip("pywinauto")
@@ -47,3 +47,11 @@ def test_fingerprint_changes_with_the_row_content_not_its_position():
     fp = lambda img, band: ui._fingerprint(img, band)  # noqa: E731
     assert fp(a, (200, 239)) == fp(same_row_elsewhere, (300, 339))
     assert fp(a, (200, 239)) != fp(other, (200, 239))
+
+
+def test_export_failures_are_counted_by_kind_and_the_unopened_cause_is_logged():
+    result, log = ui.WalkResult(), []
+    result.record_failure("방", "", "목록 3번째 행", log.append)  # 방은 열었지만 저장하지 못함
+    result.record_failure("", "방 창 0개 열려 있음", "목록 4번째 행", log.append)  # 방 창이 열리지 않음(이름을 알 수 없음)
+    assert (result.export_failures, result.unopened, result.failures) == (["방"], 1, 2)
+    assert "방 창 0개 열려 있음" in log[-1]

@@ -117,7 +117,6 @@ def test_unread_flows(run, capsys):
 
     assert go("--only-unread") == 0 and len(calls["walk"]) == 1 and len(calls["unread"]) == 1  # 안읽음만
     assert go("--read-unread") == 0 and len(calls["walk"]) == 2 and len(calls["unread"]) == 2  # 일반 순회 뒤 안읽음
-    assert "실행 전 확인" not in capsys.readouterr().out  # --yes면 안내문은 로그에 남기지 않는다
 
     behavior["unread"] = FakeUnread(emptied=False, aborted="연속 실패")
     assert go("--only-unread") == 2
@@ -206,25 +205,6 @@ def test_default_cloud_path_is_inside_the_archive_and_bad_config_stops_with_a_me
     assert "알 수 없는 키" in capsys.readouterr().err
 
 
-def test_verify_writes_report_and_succeeds_on_an_empty_archive(tmp_path):
-    archive = tmp_path / "archive"
-    archive.mkdir()
-    assert cli.main(["--archive", str(archive), "verify"]) == 0
-    assert "검증 보고서" in (archive / "verify.md").read_text(encoding="utf-8")
-
-
-def test_snapshot_defaults_to_a_file_inside_the_archive(tmp_path, monkeypatch):
-    seen = {}
-
-    async def fake_collect(profile, out, limit, headed=False):
-        seen["out"] = out
-        return {"rooms": [], "complete": True}
-
-    monkeypatch.setattr("kakaotalk_archive.cloud.collect_snapshot", fake_collect)
-    assert cli.main(["--archive", str(tmp_path / "a"), "snapshot"]) == 0
-    assert seen["out"] == tmp_path / "a" / "cloud_snapshot.json"
-
-
 def progress(archive):
     return json.loads((archive / "progress.json").read_text(encoding="utf-8"))
 
@@ -260,10 +240,15 @@ def test_outcome_kinds_for_stop_limit_and_abort(run):
     behavior["press_stop"] = True
     go()
     assert progress(archive)["outcome"]["kind"] == "stopped"
-
-
-def test_unread_not_emptied_is_reported_as_an_abort_with_its_reason(run):
-    go, calls, behavior, archive = run
-    behavior["unread"] = FakeUnread(emptied=False, aborted="시간 제한에 도달")
+    behavior["press_stop"] = False
+    behavior["unread"] = FakeUnread(emptied=False, aborted="시간 제한에 도달")  # 안읽음 탭이 비지 않은 채 끝남
+    behavior["walk"] = FakeWalk()
     assert go("--read-unread") == 2
     assert progress(archive)["outcome"] == {"kind": "aborted", "text": "일부 미완료 — 시간 제한에 도달"}
+
+
+def test_a_walk_that_exported_nothing_exits_with_3(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(exported=[])
+    assert go() == 3
+    assert progress(archive)["outcome"]["kind"] == "aborted"

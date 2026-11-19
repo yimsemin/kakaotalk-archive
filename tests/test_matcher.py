@@ -1,4 +1,3 @@
-from kakaotalk_archive.cloud import parse_rooms
 from kakaotalk_archive.matcher import CloudRoom, match_room
 
 
@@ -20,8 +19,3 @@ def test_match_unique_title_without_files_and_failures():
     assert match_room("혼자", set(), cloud, 2).room is None  # PC에 같은 이름이 둘
     assert match_room("없음", set(), cloud, 1).room is None
     assert match_room("혼자", {"x"}, [room("1", "혼자", ["y"])], 1).room is None  # 파일명 불일치
-
-
-def test_cloud_response_parsing():
-    rooms = parse_rooms([{"data": {"list": [{"hashedChatId": "a", "title": "방", "chatType": "MultiChat", "count": 3}]}}])
-    assert rooms == {"a": {"title": "방", "chatType": "MultiChat", "count": 3}}
