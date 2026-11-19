@@ -27,6 +27,12 @@ def test_selected_band_is_the_first_gray_stretch_at_the_right_edge():
     assert ui._selected_band(screen()) is None
 
 
+def test_thin_gray_lines_are_not_a_selected_band():
+    """안읽음 탭이 비면 화면 아래 광고 영역의 경계선(회색 1px)만 남는다. 이것을 선택 띠로 읽으면 빈 탭에서 방을 계속 열려고 시도한다."""
+    assert ui._selected_band(screen((793, 793))) is None
+    assert ui._selected_band(screen((793, 793), (200, 269))) == (200, 269)  # 진짜 띠(약 70px)는 그대로
+
+
 def test_unread_badge_is_found_only_inside_the_selected_band():
     band = (200, 239)
     assert ui._is_unread(screen(band, badge_at=210), band)

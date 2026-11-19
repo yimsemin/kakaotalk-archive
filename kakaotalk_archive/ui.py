@@ -80,19 +80,27 @@ class Selection:
 
 # --- 화면 읽기 -------------------------------------------------------------------------------
 
+MIN_BAND_HEIGHT = 20  # 선택 띠는 행 높이(약 70px)라서 이보다 얇은 회색 줄(예: 광고 영역 경계선)은 띠가 아니다
+
+
 def _selected_band(img):
-    """목록 오른쪽 가장자리 열에서 선택 행의 회색 띠 (위, 아래) y."""
+    """목록 오른쪽 가장자리 열에서 선택 행의 회색 띠 (위, 아래) y. 없으면 None(빈 목록 등)."""
     px = img.convert("RGB").load()
     x = img.size[0] - 20  # 목록 오른쪽 가장자리(스크롤바 안쪽). 창 너비는 사용자가 바꾼다
-    ys = [y for y in range(110, min(img.size[1], 800)) if all(abs(px[x, y][c] - 235) <= 6 for c in range(3))]
-    if not ys:
-        return None
-    end = ys[0]
-    for y in ys[1:]:  # 첫 연속 구간만 선택 띠로 본다(글자 사이 2px 틈은 허용)
-        if y - end > 3:
-            break
-        end = y
-    return ys[0], end
+    runs, start, end = [], None, None
+    for y in range(110, min(img.size[1], 800)):
+        if not all(abs(px[x, y][c] - 235) <= 6 for c in range(3)):
+            continue
+        if start is None:
+            start = end = y
+        elif y - end > 3:  # 글자 사이 2px 틈은 같은 띠로 본다
+            runs.append((start, end))
+            start = end = y
+        else:
+            end = y
+    if start is not None:
+        runs.append((start, end))
+    return next((run for run in runs if run[1] - run[0] + 1 >= MIN_BAND_HEIGHT), None)  # 첫 띠만 쓴다
 
 
 def _is_unread(img, band) -> bool:
@@ -230,17 +238,37 @@ def _set_filter(main, which: str) -> None:
 
 # --- 방 열기·저장·닫기 -----------------------------------------------------------------------
 
+def _foreground_room(main):
+    """지금 맨 앞에 있는 방 창(메인 창 제외). 없으면 None."""
+    handle = ctypes.windll.user32.GetForegroundWindow()
+    for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS):
+        if w.handle == handle and w.handle != main.handle and w.is_visible() and w.window_text():
+            return w
+    return None
+
+
 def _open_selected(main):
+    """선택된 행에서 Enter로 방 창을 연다. 이미 열려 있는 방은 새 창이 생기지 않고 그 창이 앞으로 오므로 그 창을 쓴다."""
     before = {w.handle for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS)}
     keyboard.send_keys("{ENTER}")
 
-    def new_room():
+    def room():
         for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS):
             if w.handle not in before and w.is_visible() and w.window_text():
                 return w
-        return None
+        return _foreground_room(main)
 
-    return _wait(new_room, 4.0)
+    return _wait(room, 4.0)
+
+
+def _open_failure_note(main) -> str:
+    """방 창이 열리지 않았을 때 원인을 가리기 위한 화면 상태 한 줄."""
+    handle = ctypes.windll.user32.GetForegroundWindow()
+    name = ctypes.create_unicode_buffer(64)
+    ctypes.windll.user32.GetClassNameW(handle, name, 64)
+    rooms = [w for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS) if w.handle != main.handle and w.is_visible()]
+    return (f"방 창 {len(rooms)}개 열려 있음, 전면 창 {'카카오톡 메인' if handle == main.handle else name.value or '알 수 없음'}, "
+            f"메인 창 {'최소화됨' if ctypes.windll.user32.IsIconic(main.handle) else '표시됨'}")
 
 
 def _open_row(main):
@@ -300,14 +328,15 @@ def _save_and_close(main, room, target: Path) -> bool:
     return ok
 
 
-def _export_selected(main, target: Path) -> tuple[bool, str]:
-    """선택된 행의 방을 열어 target으로 내보내고 닫는다. (저장됨, 방 제목)을 돌려준다."""
+def _export_selected(main, target: Path) -> tuple[bool, str, str]:
+    """선택된 행의 방을 열어 target으로 내보내고 닫는다. (저장됨, 방 제목, 열지 못했을 때의 화면 상태)를 돌려준다."""
     room = _open_row(main)
     if room is None:
+        note = _open_failure_note(main)
         _recover(main)
-        return False, ""
+        return False, "", note
     title = room.window_text()
-    return _save_and_close(main, room, target), title
+    return _save_and_close(main, room, target), title, ""
 
 
 # --- 순회 ------------------------------------------------------------------------------------
@@ -365,7 +394,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                 result.skipped_unread += 1
             else:
                 target = inbox / f"{result.rows:05d}.txt"
-                ok, title = _export_selected(main, target)
+                ok, title, note = _export_selected(main, target)
                 _park_mouse(main)
                 abort = streak.update(ok)
                 if ok:
@@ -381,6 +410,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     else:
                         result.unopened += 1
                         log(f"  실패(열기): 목록 {result.rows}번째 행 (기술적 이유로 방 이름은 확인 불가)")
+                        log(f"    확인 정보: {note}")
                     if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
                         result.aborted = abort
                         progress()
@@ -427,7 +457,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                     break
             result.rounds += 1
             target = inbox / f"unread_{len(result.exported) + result.failures:05d}.txt"
-            ok, title = _export_selected(main, target)
+            ok, title, note = _export_selected(main, target)
             abort = streak.update(ok)
             if ok:
                 result.exported.append(target)
@@ -438,6 +468,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                 else:
                     result.unopened += 1
                     log(f"  실패(열기): 안읽음 {result.rounds}번째 시도 (기술적 이유로 방 이름은 확인 불가)")
+                    log(f"    확인 정보: {note}")
             control.stage("unread", "안읽은 방 읽기", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
             if abort:
                 result.aborted = abort
