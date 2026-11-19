@@ -20,10 +20,9 @@ GROUPS = (
 
 TAG_READONLY = "읽기 전용"
 TAG_SCREEN = "카카오톡 화면 조작"
-TAG_MARK_READ = "읽음 처리됨"
 TAG_CLOUD = "톡클라우드 접속"
 
-WARN_TAGS = {TAG_SCREEN, TAG_MARK_READ}  # 화면에서 강조해 보여 줄 태그
+WARN_TAGS = {TAG_SCREEN}  # 화면에서 강조해 보여 줄 태그
 NOTICE_SCREEN = (
     "카카오톡 PC에 로그인하고 '채팅 > 전체' 화면을 열어 두세요.",
     "열려 있는 대화방 창은 모두 닫아 두세요. 열려 있는 방은 작업 중 자동으로 닫히며 입력 중이던 내용이 사라질 수 있습니다.",
@@ -86,7 +85,7 @@ def _headed() -> Option:
 
 FEATURES: tuple[Feature, ...] = (
     Feature("backup", "export", "카카오톡 대화 내보내기", "카카오톡 PC 목록을 위에서부터 순회해 방별 폴더에 저장합니다.",
-            "run", tags=(TAG_SCREEN, TAG_MARK_READ), notice=NOTICE_SCREEN, fixed_flags=("--yes",), verify_after=True, graceful_stop=True, needs_screen=True,
+            "run", tags=(TAG_SCREEN,), notice=NOTICE_SCREEN, fixed_flags=("--yes",), verify_after=True, graceful_stop=True, needs_screen=True,
             options=(
                 Option("scope", "무엇을 내보낼까요", "choice", default="latest", primary=True, choices=(
                     Choice("latest", "지난번 이후 바뀐 방만 (처음이면 끝까지)"),
@@ -94,8 +93,8 @@ FEATURES: tuple[Feature, ...] = (
                     Choice("full", "전체 다시 (목록 끝까지)", ("--full",)))),
                 Option("since", "날짜", "date", "--since", "그 방의 대화는 처음부터 전부 저장합니다. 마지막 메시지가 이 날짜보다 오래된 방이 연달아 나오면 멈춥니다.",
                        primary=True, show_when=("scope", "since"), required=True, last_range=True, presets=(("1주일", 7), ("1개월", 30), ("3개월", 90), ("1년", 365))),
-                Option("read_unread", "안읽은 방도 읽어서 백업", "flag", "--read-unread", primary=True, warn="읽음 처리됨",
-                       help="순회 뒤 안읽음 탭의 방을 모두 엽니다. 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
+                Option("read_unread", "안읽은 방도 읽어서 백업", "flag", "--read-unread", primary=True, warn="주의", default=True,
+                       help="읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 순회 뒤 안읽음 탭의 방을 모두 열고, 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
                 Option("pinned_rows", "맨 위에 고정한 방 수", "int", help="목록 맨 위에 고정(핀)한 방의 수. 값은 설정 파일에 저장됩니다.", default=0, minimum=0, maximum=100, primary=True, setting="pinned_rows"),
                 Option("save_mode", "내보낸 대화 저장 방식", "choice", default="merge", choices=(
                     Choice("merge", "기존 백업을 갱신하기 (기본값)"),

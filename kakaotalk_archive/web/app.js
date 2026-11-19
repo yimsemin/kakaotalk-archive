@@ -23,7 +23,7 @@ function h(tag, attrs = {}, ...kids) {
 }
 const tag = (t) => h("span", { class: `tag${t.warn ? " tag--warn" : ""}`, text: t.text });
 const callout = (items, title) => h("div", { class: "callout callout--warn callout--strong" }, h("strong", { text: title }), h("ul", {}, items.map((n) => h("li", { text: n }))));
-const choice = (input, label, warn) => h("span", { class: "choice" }, input, h("label", { for: input.id, text: label }), warn ? h("span", { class: "tag tag--warn", text: `주의: ${warn}` }) : null);
+const choice = (input, label, warn) => h("span", { class: "choice" }, input, h("label", { for: input.id, text: label }), warn ? h("span", { class: "tag tag--warn", text: warn }) : null);
 
 async function api(path, body) {
   let r;

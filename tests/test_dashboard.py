@@ -18,12 +18,12 @@ def argv(feature_id, **values):
 
 
 def test_argv_comes_only_from_the_catalog():
-    assert argv("backup") == ["run", "--yes"]
-    assert argv("backup", scope="full", limit="3", max_minutes="30") == ["run", "--yes", "--full", "--limit", "3", "--max-minutes", "30.0"]
-    assert argv("backup", scope="since", since="2026-01-01") == ["run", "--yes", "--since", "2026-01-01"]  # 날짜는 '기간 지정'을 골랐을 때만
-    assert argv("backup", save_mode="inbox") == ["run", "--yes", "--inbox-only"]
-    assert argv("backup", read_unread=True) == ["run", "--yes", "--read-unread"]  # 안읽은 방 읽기는 내보내기의 옵션이다
-    assert argv("backup", scope="latest", pinned_rows="2") == ["run", "--yes"]  # 고정한 방 수는 설정 파일 값이라 명령 인자에 넣지 않는다
+    assert argv("backup") == ["run", "--yes", "--read-unread"]  # 안읽은 방 읽기는 기본으로 선택되어 있다
+    assert argv("backup", read_unread=False) == ["run", "--yes"]
+    assert argv("backup", read_unread=False, scope="full", limit="3", max_minutes="30") == ["run", "--yes", "--full", "--limit", "3", "--max-minutes", "30.0"]
+    assert argv("backup", read_unread=False, scope="since", since="2026-01-01") == ["run", "--yes", "--since", "2026-01-01"]  # 날짜는 '기간 지정'을 골랐을 때만
+    assert argv("backup", read_unread=False, save_mode="inbox") == ["run", "--yes", "--inbox-only"]
+    assert argv("backup", read_unread=False, scope="latest", pinned_rows="2") == ["run", "--yes"]  # 고정한 방 수는 설정 파일 값이라 명령 인자에 넣지 않는다
     assert argv("download", dry_run=True, max_gb="2") == ["download", "--headed", "--dry-run", "--max-gb", "2.0"]
     assert argv("verify", hash=True) == ["verify", "--hash"]
 
@@ -204,6 +204,9 @@ def test_pinned_rows_is_shown_from_the_config_and_saved_when_a_job_starts(server
     view = json.loads(call(port, "GET", "/api/features", token=dash.token)[1])
     backup = next(f for f in view["features"] if f["id"] == "backup")
     assert next(o for o in backup["options"] if o["key"] == "pinned_rows")["default"] == 4
+    unread = next(o for o in backup["options"] if o["key"] == "read_unread")
+    assert unread["default"] is True and unread["warn"] == "주의"  # 기본으로 선택되고 짧은 주의 표시가 붙는다
+    assert backup["tags"] == [{"text": "카카오톡 화면 조작", "warn": True}]  # 제목 옆에는 읽음 처리 태그가 없다
     assert [f["id"] for f in view["features"] if f["group"] == "check"] == ["verify"]  # 탭 구성
 
     run = lambda body: call(port, "POST", "/api/run", body, token=dash.token)
