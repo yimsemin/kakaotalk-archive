@@ -22,8 +22,8 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const tag = (t) => h("span", { class: `tag${t.warn ? " tag--warn" : ""}`, text: t.text });
-const callout = (items, ...extra) => h("div", { class: "callout callout--warn" }, h("ul", {}, items.map((n) => h("li", { text: n }))), ...extra);
-const choice = (input, label) => h("span", { class: "choice" }, input, h("label", { for: input.id, text: label }));
+const callout = (items, title) => h("div", { class: "callout callout--warn callout--strong" }, h("strong", { text: title }), h("ul", {}, items.map((n) => h("li", { text: n }))));
+const choice = (input, label, warn) => h("span", { class: "choice" }, input, h("label", { for: input.id, text: label }), warn ? h("span", { class: "tag tag--warn", text: `주의: ${warn}` }) : null);
 
 async function api(path, body) {
   let r;
@@ -46,20 +46,74 @@ function when(iso) {
 const duration = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`);
 
 // ---- 현황 ----
-function renderStatus(s) {
-  const tiles = [
-    ["백업된 방", `${s.rooms.toLocaleString()}개`, ""],
-    ["마지막 확인", ...when(s.coveredThrough)],
-    ["실패한 방", s.failed ? `${s.failed}개` : "없음", s.failed ? "내보내기 탭에서 다시 시도" : "", s.failed > 0],
-    ["첨부 목록 수집", ...when(s.snapshotAt)],
-    ["마지막 검증", ...when(s.verifiedAt)],
+const number = (n) => (n ?? 0).toLocaleString();
+function size(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"], i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const v = bytes / 1024 ** i;
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+const whenText = (iso) => { const [date, time] = when(iso); return time ? `${date} ${time}` : date; };
+
+function dataTable(d) {
+  if (d.computing) return h("p", { class: "muted", text: "백업된 데이터를 집계하는 중입니다(방이 많으면 몇 초 걸립니다)…" });
+  const span = d.firstDate && d.lastDate ? `${d.firstDate} ~ ${d.lastDate}` : "";
+  const rows = [
+    ["대화 텍스트", `방 ${number(d.rooms)}개 · 메시지 ${number(d.messages)}건`, size(d.textBytes), span],
+    ["사진", `${number(d.photo.count)}개`, size(d.photo.bytes), ""],
+    ["동영상", `${number(d.video.count)}개`, size(d.video.bytes), ""],
+    ["첨부 파일", `${number(d.file.count)}개`, size(d.file.bytes), ""],
   ];
-  if (s.pendingExports) tiles.push(["저장 대기", `${s.pendingExports}개`, "‘받아 둔 내보내기 저장’ 실행", true]);
+  const total = d.textBytes + d.photo.bytes + d.video.bytes + d.file.bytes;
+  const local = d.localRooms ? ` 방 ${number(d.localRooms)}개는 톡클라우드에 없는 방(PC 전용)이라 사진·첨부가 없습니다.` : "";
+  return h("div", {},
+    h("table", { class: "data" },
+      h("thead", {}, h("tr", {}, ["항목", "저장된 양", "용량"].map((t, i) => h("th", { scope: "col", class: i === 2 ? "num" : "", text: t })))),
+      h("tbody", {}, rows.map(([name, count, bytes, note]) => h("tr", {},
+        h("th", { scope: "row" }, name, note ? h("span", { class: "muted note", text: note }) : null), h("td", { text: count }), h("td", { class: "num", text: bytes })))),
+      h("tfoot", {}, h("tr", {}, h("th", { scope: "row", text: "합계" }), h("td"), h("td", { class: "num", text: size(total) })))),
+    h("p", { class: "muted", text: `이 PC의 백업 폴더에 실제로 저장된 것만 셉니다. 사진과 동영상은 파일 확장자로 나눕니다.${local}` }));
+}
+
+// 작업별 상태는 아래 작업 탭과 같은 이름·순서로 보인다. 행: [이름, 값, 설명, 주의 표시]
+function statusGroups(s, d) {
+  const changedAt = [d.lastBackupAt, s.syncAt].filter(Boolean).sort().pop();
+  const stale = s.verifiedAt && changedAt && changedAt > s.verifiedAt;
+  const v = s.verify;
+  return [
+    ["export", [
+      ["마지막 내보내기 완료", whenText(s.coveredThrough), "‘지난번 이후’ 내보내기는 이 시각 이후 바뀐 방부터 처리합니다"],
+      ["내보내기에 실패한 방", s.failed ? `${s.failed}개` : "없음", s.failed ? "‘지난번에 실패한 방만 다시 시도’로 다시 내보냅니다" : "", s.failed > 0],
+      ...(s.pendingExports ? [["저장 대기 중인 내보내기", `${s.pendingExports}개`, "archive/_inbox에 있습니다. ‘기존 백업을 갱신하기’로 내보내면 함께 저장됩니다", true]] : []),
+    ]],
+    ["cloud_backup", [
+      ["톡클라우드 방 목록 수집", whenText(s.snapshotAt), "방 이름을 맞추는 데 쓰는 목록입니다"],
+      ["마지막 첨부 받기", whenText(s.syncAt), "받다 실패한 항목은 실행 로그에 나옵니다. 다시 실행하면 이어서 받습니다"],
+    ]],
+    ["cloud_trash", [
+      ["톡클라우드 휴지통으로 옮긴 항목", d.computing ? "집계 중" : `${number(d.trashed)}개`, "정리 기능은 준비 중입니다"],
+    ]],
+    ["check", [
+      ["마지막 점검", whenText(s.verifiedAt), stale ? "점검 뒤에 백업이 바뀌었습니다. 다시 점검하세요" : "", !!stale],
+      ...(v ? [["점검 결과", `일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}`, `방 ${number(v.rooms)}개 기준. 자세한 내용은 archive/verify.md`, v.suspect > 0]] : []),
+    ]],
+  ];
+}
+
+let lastStatus = "";
+function renderStatus(s, d) {
+  const key = JSON.stringify([s, d]);
+  if (key === lastStatus) return; // 바뀐 것이 없으면 다시 그리지 않는다(누르고 있는 버튼이 풀리지 않게)
+  lastStatus = key;
+  const titles = Object.fromEntries(meta.groups.map((g) => [g.id, g.title]));
   $("status").replaceChildren(
-    h("div", { class: "stats" }, tiles.map(([label, value, sub, alert]) => h("div", { class: `stat${alert ? " stat--alert" : ""}` },
-      h("span", { class: "stat-label", text: label }), h("span", { class: "stat-value", text: value }), h("span", { class: "stat-sub", text: sub })))),
-    ...(s.rooms === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 최대 행 수를 3~5로 시험해 보세요." })] : []),
-  );
+    ...(d.rooms === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
+    h("h3", { text: "백업된 데이터" }), dataTable(d),
+    h("h3", { text: "작업별 상태" }),
+    ...statusGroups(s, d).map(([group, rows]) => h("div", { class: "status-group" },
+      h("button", { type: "button", class: "link", text: `${titles[group]} ›`, title: "이 작업으로 이동", onclick: () => { selectTab(group); $("h-work").scrollIntoView({ behavior: "smooth" }); } }),
+      h("dl", {}, rows.map(([label, value, sub, alert]) => h("div", { class: `kv${alert ? " kv--alert" : ""}` },
+        h("dt", { text: label }), h("dd", {}, h("strong", { text: value }), sub ? h("span", { class: "muted", text: sub }) : null)))))));
 }
 
 // ---- 기능 목록 ----
@@ -67,22 +121,25 @@ function field(feature, o, planned) {
   const id = `${feature.id}-${o.key}`;
   const radios = o.kind === "choice" && o.choices.length <= 4;
   let control;
-  if (o.kind === "flag") control = choice(h("input", { type: "checkbox", id, checked: o.default === true, disabled: planned }), o.label);
+  if (o.kind === "flag") control = choice(h("input", { type: "checkbox", id, checked: o.default === true, disabled: planned }), o.label, o.warn);
   else if (radios) {
     control = h("div", { class: "choices", id, role: "radiogroup" }, o.choices.map((c, i) =>
-      choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default, disabled: planned }), c.label)));
+      choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default, disabled: planned }), c.label, c.warn)));
   } else if (o.kind === "choice" || o.kind === "room") {
     const options = o.kind === "room" ? [{ value: "", label: "방을 고르세요" }] : o.choices;
     control = h("select", { id, disabled: planned }, options.map((c) => h("option", { value: c.value, text: c.label, selected: c.value === o.default })));
   } else if (o.kind === "date" || o.kind === "time") control = h("input", { type: o.kind, id, disabled: planned });
   else control = h("input", { type: "number", id, min: o.min, max: o.max, step: o.kind === "float" ? "any" : "1", inputmode: "decimal", value: o.default, disabled: planned });
   const label = o.kind === "flag" ? null : radios ? h("span", { class: "label", text: o.label }) : h("label", { for: id, text: o.label });
-  return h("div", { class: "field" }, label, control, o.help ? h("span", { class: "help", text: o.help }) : null);
+  const presets = o.presets.length ? h("div", { class: "presets" }, o.presets.map((p) => h("button", { type: "button", class: "btn btn--ghost btn--small", text: `최근 ${p.label}`, disabled: planned,
+    onclick: () => { const d = new Date(Date.now() - p.days * 86400000); control.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; } }))) : null;
+  return h("div", { class: "field", id: `${id}-field`, hidden: !!o.showWhen }, label, control, presets, o.help ? h("span", { class: "help", text: o.help }) : null);
 }
 
 function readValues(feature) {
   const values = {};
   for (const o of feature.options) {
+    if ($(`${feature.id}-${o.key}-field`).hidden) continue; // 지금 고른 것과 상관없어 숨겨진 설정은 보내지 않는다
     const el = $(`${feature.id}-${o.key}`);
     if (o.kind === "flag") values[o.key] = el.checked;
     else if (o.kind === "choice" && o.choices.length <= 4) values[o.key] = el.querySelector("input:checked").value;
@@ -98,6 +155,12 @@ function featureRow(f) {
   const more = planned ? [] : f.options.filter((o) => !o.primary);
   const error = h("span", { class: "error", role: "alert" });
   const confirm = f.notice.length && !planned ? h("input", { type: "checkbox", id: `${f.id}-confirm` }) : null;
+  const wire = (root) => { // '이 값을 골랐을 때만 보이는' 설정을 고른 값에 맞춰 보이거나 숨긴다
+    for (const o of f.options.filter((x) => x.showWhen)) {
+      const controller = root.querySelector(`#${f.id}-${o.showWhen.key}`), target = root.querySelector(`#${f.id}-${o.key}-field`);
+      controller.addEventListener("change", () => { target.hidden = controller.querySelector("input:checked").value !== o.showWhen.value; });
+    }
+  };
   const run = h("button", { type: "button", class: "btn", "data-run": f.id, disabled: planned, text: planned ? "준비 중" : "실행", onclick: async () => {
     error.textContent = "";
     try {
@@ -105,13 +168,16 @@ function featureRow(f) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) { error.textContent = e.message; }
   } });
-  return h("article", { class: `feature${planned ? " feature--planned" : ""}` },
+  const article = h("article", { class: `feature${planned ? " feature--planned" : ""}` },
     h("div", { class: "feature-head" }, h("h3", { text: f.title }), planned ? h("span", { class: "tag", text: "준비 중" }) : null, f.tags.map(tag)),
     h("p", { class: "muted", text: planned && f.plannedNote ? `${f.summary} ${f.plannedNote}` : f.summary }),
+    confirm ? callout(f.notice, "시작 전 준비와 주의") : null,
     primary.length ? fields(primary) : null,
     more.length ? h("details", {}, h("summary", { text: "더 많은 설정" }), fields(more)) : null,
-    confirm ? callout(f.notice, choice(confirm, "위 안내를 읽었고 진행합니다")) : null,
+    confirm ? choice(confirm, "위 준비·주의사항을 읽었고 진행합니다") : null,
     h("div", { class: "feature-actions" }, run, error));
+  wire(article);
+  return article;
 }
 
 function selectTab(id) {
@@ -207,7 +273,7 @@ function renderJob() {
   document.title = done ? "KakaoTalk Archive" : `(실행 중) ${job.title}`;
   ui.elapsed.textContent = `경과 ${duration(job.elapsed)}`;
   ui.warning.hidden = done || !screen;
-  ui.warning.textContent = `지금은 PC를 쓰지 마세요(멈춤 키 ${meta.stopKey} 제외).`;
+  ui.warning.textContent = `지금은 PC를 쓰지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요(멈춤 키 ${meta.stopKey} 제외).`;
   const [stats, detail] = done ? ["", ""] : progressText(p);
   ui.stats.textContent = done && p.rows != null ? `확인한 방 ${p.rows}개 · 내보냄 ${p.exported ?? 0} · 안읽음 건너뜀 ${p.skippedUnread ?? 0} · 실패 ${p.failures ?? 0}` : stats;
   ui.stats.hidden = !ui.stats.textContent;
@@ -232,7 +298,7 @@ function renderJob() {
 }
 
 function render(data) {
-  if (data) { job = data.job; renderStatus(data.status); }
+  if (data) { job = data.job; renderStatus(data.status, data.data); }
   renderJob();
   const running = job && job.state !== "done";
   const liveGroup = running ? (meta.features.find((f) => f.id === job.feature) || {}).group : null;
@@ -260,6 +326,10 @@ async function poll() {
   }
   setTimeout(poll, job && job.state !== "done" ? 1000 : 3000);
 }
+
+$("open-archive").addEventListener("click", async () => {
+  try { await api("/api/open", {}); } catch (e) { alert(e.message); }
+});
 
 $("quit").addEventListener("click", async () => {
   if (!confirm("종료할까요? 검은 창도 함께 닫힙니다.")) return;

@@ -25,9 +25,11 @@ TAG_CLOUD = "톡클라우드 접속"
 
 WARN_TAGS = {TAG_SCREEN, TAG_MARK_READ}  # 화면에서 강조해 보여 줄 태그
 NOTICE_SCREEN = (
-    f"실행 중에는 PC를 쓰지 말고(멈춤 키 {STOP_KEY} 제외) 절전을 꺼 두세요.",
-    "카카오톡이 로그인된 '채팅 > 전체' 화면이어야 합니다.",
-    "연 방은 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 안읽은 방은 기본으로 건너뜁니다.",
+    "카카오톡 PC에 로그인하고 '채팅 > 전체' 화면을 열어 두세요.",
+    "내보내는 동안 컴퓨터를 사용하지 마세요. 마우스·키보드를 건드리지 말고 절전을 꺼 두세요.",
+    "진행되는 동안 휴대폰이나 다른 기기에서 대화를 읽거나 보내지 마세요. 목록 순서와 안읽음 상태가 바뀌어 방을 놓칠 수 있습니다.",
+    "방을 열면 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 안읽은 방은 기본으로 건너뜁니다.",
+    f"멈추려면 {STOP_KEY} 키(또는 [멈추기])를 누르세요. 처리 중이던 방까지 저장하고 멈춥니다.",
 )
 
 
@@ -36,6 +38,7 @@ class Choice:
     value: str
     label: str
     flags: tuple[str, ...] = ()  # 이 값을 고르면 명령에 붙는 옵션
+    warn: str = ""  # 비어 있지 않으면 선택지 옆에 이 주의 문구를 강조해 보인다
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,10 @@ class Option:
     maximum: float | None = None
     primary: bool = False  # 접힌 '더 많은 설정' 밖에 바로 보일 것인가
     setting: str = ""  # 비어 있지 않으면 명령 옵션이 아니라 설정 파일(config.local.toml)의 값(지금은 "pinned_rows")
+    warn: str = ""  # 비어 있지 않으면 옵션 옆에 이 주의 문구를 강조해 보인다
+    show_when: tuple[str, str] | None = None  # (다른 옵션의 key, 값): 그 옵션이 그 값일 때만 보이고 쓸 수 있다
+    required: bool = False  # 보일 때 비워 둘 수 없다
+    presets: tuple[tuple[str, int], ...] = ()  # date 옵션의 빠른 선택(이름, 오늘부터 며칠 전)
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,7 @@ class Feature:
     notice: tuple[str, ...] = ()  # 실행 전에 읽고 확인해야 하는 안내. 있으면 확인 체크가 있어야 실행된다
     fixed_flags: tuple[str, ...] = ()
     options: tuple[Option, ...] = field(default_factory=tuple)
+    verify_after: bool = False  # 정상으로 끝나면 이어서 기본 점검(verify, 해시 제외)을 자동 실행하는가
     graceful_stop: bool = False  # 멈추기가 "처리 중이던 방까지 마치고 저장"인가(아니면 바로 끝냄)
     needs_screen: bool = False  # 카카오톡 화면을 쓰는가(Windows 전용)
     planned_note: str = ""
@@ -76,19 +84,23 @@ def _headed() -> Option:
 
 FEATURES: tuple[Feature, ...] = (
     Feature("backup", "export", "카카오톡 대화 내보내기", "카카오톡 PC 목록을 위에서부터 순회해 방별 폴더에 저장합니다.",
-            "run", tags=(TAG_SCREEN, TAG_MARK_READ), notice=NOTICE_SCREEN, fixed_flags=("--yes",), graceful_stop=True, needs_screen=True,
+            "run", tags=(TAG_SCREEN, TAG_MARK_READ), notice=NOTICE_SCREEN, fixed_flags=("--yes",), verify_after=True, graceful_stop=True, needs_screen=True,
             options=(
                 Option("scope", "무엇을 내보낼까요", "choice", default="latest", primary=True, choices=(
                     Choice("latest", "지난번 이후 바뀐 방만 (처음이면 끝까지)"),
+                    Choice("since", "기간 지정: 이 날짜 이후에 대화가 있는 방만"),
                     Choice("full", "전체 다시 (목록 끝까지)", ("--full",)),
-                    Choice("retry", "지난번에 실패한 방만 다시 시도", ("--retry-failed",)))),
-                Option("read_unread", "안읽은 방도 읽어서 백업 (읽음 처리됨)", "flag", "--read-unread", primary=True,
+                    Choice("retry", "지난번에 실패한 방만 다시 시도", ("--retry-failed",), warn="읽음 처리됨"))),
+                Option("since", "날짜", "date", "--since", "그 방의 대화는 처음부터 전부 저장합니다. 마지막 메시지가 이 날짜보다 오래된 방이 연달아 나오면 멈춥니다.",
+                       primary=True, show_when=("scope", "since"), required=True, presets=(("1주일", 7), ("1개월", 30), ("3개월", 90), ("1년", 365))),
+                Option("read_unread", "안읽은 방도 읽어서 백업", "flag", "--read-unread", primary=True, warn="읽음 처리됨",
                        help="순회 뒤 안읽음 탭의 방을 모두 엽니다. 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
                 Option("pinned_rows", "맨 위에 고정한 방 수", "int", help="목록 맨 위에 고정(핀)한 방의 수. 값은 설정 파일에 저장됩니다.", default=0, minimum=0, maximum=100, primary=True, setting="pinned_rows"),
-                Option("since", "이 날짜까지만 (선택)", "date", "--since", "이 날짜보다 오래된 방이 연달아 나오면 멈춥니다('지난번 이후'에서만)."),
-                Option("limit", "시험용: 최대 행 수", "int", "--limit", "처음에는 3~5로 시험하세요.", minimum=1, maximum=100000),
+                Option("save_mode", "내보낸 대화 저장 방식", "choice", default="merge", choices=(
+                    Choice("merge", "기존 백업을 갱신하기 (기본값)"),
+                    Choice("inbox", "archive/_inbox에만 저장하고 백업은 갱신하지 않기", ("--inbox-only",)))),
+                Option("limit", "처리할 최대 방 수", "int", "--limit", "비워 두면 제한 없이 처리합니다. 처음 써 볼 때는 3~5처럼 작게 시작해 동작을 확인하세요.", minimum=1, maximum=100000),
                 Option("max_minutes", "최대 실행 시간(분)", "float", "--max-minutes", "비워 두면 제한 없음", minimum=1, maximum=1440))),
-    Feature("process", "export", "받아 둔 내보내기 저장", "내보내 둔 파일(archive/_inbox)을 방에 맞춰 저장합니다. 카카오톡은 쓰지 않습니다.", "process", tags=(TAG_READONLY,)),
     Feature("schedule", "export", "예약 실행", "정해진 시간에 자동으로 내보냅니다.", status=PLANNED,
             tags=(TAG_SCREEN,), planned_note="구현 예정", options=(
                 Option("at", "시각", "time"),
@@ -96,7 +108,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature("snapshot", "cloud_backup", "톡클라우드 목록 수집", "톡클라우드의 방 목록과 첨부 파일명을 모읍니다(방 이름 매칭용).",
             "snapshot", tags=(TAG_CLOUD,), options=(_headed(),)),
     Feature("download", "cloud_backup", "첨부파일·사진·영상 받기", "방 폴더로 받습니다. 다시 실행하면 이어서 받습니다.",
-            "download", tags=(TAG_CLOUD,), options=(
+            "download", tags=(TAG_CLOUD,), verify_after=True, options=(
                 _headed(),
                 Option("dry_run", "받지 않고 개수·용량만 세기", "flag", "--dry-run", "처음에는 켜서 받을 양을 확인하세요."),
                 Option("full", "전체 점검", "flag", "--full", "바뀌지 않은 방도 모두 조회합니다. 오래 걸립니다."),
@@ -109,8 +121,8 @@ FEATURES: tuple[Feature, ...] = (
                 Option("limit", "후보 수 제한", "int", minimum=1))),
     Feature("suggest", "cloud_trash", "정리 후보 제안", "방·기준별 정리 후보와 확보되는 용량을 보여 줍니다.", status=PLANNED, tags=(TAG_READONLY,),
             planned_note="구현 예정", options=(Option("room", "방", "room"), Option("older_than", "이 날짜보다 오래된 것", "date"))),
-    Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 archive/verify.md에 씁니다.", "verify", tags=(TAG_READONLY,), options=(
-        Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "더 꼼꼼하지만 오래 걸립니다."),)),
+    Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 archive/verify.md에 씁니다. 기본 점검은 대화 내보내기·첨부 받기가 끝나면 자동으로 실행되며, 여기서는 직접 실행하거나 해시까지 정밀하게 점검합니다.", "verify", tags=(TAG_READONLY,), options=(
+        Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 점검에는 없는 정밀 점검입니다. 더 꼼꼼하지만 오래 걸립니다."),)),
 )
 
 _BY_ID = {f.id: f for f in FEATURES}
@@ -146,9 +158,18 @@ def build_argv(feature: Feature, values: dict) -> list[str]:
     if unknown:
         raise FeatureError("알 수 없는 설정입니다")
     argv = [feature.command, *feature.fixed_flags]
+    options = {o.key: o for o in feature.options}
     for opt in feature.options:
         raw = values.get(opt.key, opt.default)
         blank = raw is None or raw == "" or raw is False
+        if opt.show_when:
+            controller = options[opt.show_when[0]]
+            if values.get(controller.key, controller.default) != opt.show_when[1]:
+                if not blank:
+                    raise FeatureError(f"'{opt.label}'은 '{next(c.label for c in controller.choices if c.value == opt.show_when[1])}'를 고른 경우에만 쓸 수 있습니다")
+                continue
+            if blank and opt.required:
+                raise FeatureError(f"'{opt.label}'을 입력하세요")
         if opt.kind == "flag":
             if raw is True:
                 argv.append(opt.flag)
@@ -171,8 +192,6 @@ def build_argv(feature: Feature, values: dict) -> list[str]:
                 argv += [opt.flag, str(number)]
         else:
             raise FeatureError(f"'{opt.label}'은 아직 쓸 수 없습니다")
-    if "--since" in argv and ("--full" in argv or "--retry-failed" in argv):
-        raise FeatureError("'이 날짜까지만'은 '지난번 이후 바뀐 방만'을 고른 경우에만 쓸 수 있습니다")
     return argv
 
 
@@ -187,7 +206,10 @@ def public_view(defaults: dict[str, object] | None = None) -> dict:
 
     def opt(o: Option) -> dict:
         return {"key": o.key, "label": o.label, "kind": o.kind, "help": o.help, "default": defaults.get(o.setting, o.default) if o.setting else o.default,
-                "min": o.minimum, "max": o.maximum, "primary": o.primary, "choices": [{"value": c.value, "label": c.label} for c in o.choices]}
+                "min": o.minimum, "max": o.maximum, "primary": o.primary, "warn": o.warn,
+                "showWhen": {"key": o.show_when[0], "value": o.show_when[1]} if o.show_when else None,
+                "presets": [{"label": n, "days": d} for n, d in o.presets],
+                "choices": [{"value": c.value, "label": c.label, "warn": c.warn} for c in o.choices]}
 
     return {"groups": [{"id": g, "title": t} for g, t in GROUPS],
             "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],

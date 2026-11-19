@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -19,23 +22,101 @@ from .control import STOP_KEY
 from .features import FeatureError, build_argv, get_feature, public_view, setting_values
 from .jobs import JobBusy, JobRunner
 from .jsonio import read_json
+from .naming import is_local_id
 
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_BODY = 64 * 1024
+STATS_TTL = 60  # 집계는 방 수만큼 파일을 읽어 오래 걸리므로 이 시간(초)마다만 다시 한다
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".3gp", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}  # 미디어 중 이 확장자는 동영상, 나머지는 사진
+_VERIFY_LINE = re.compile(r"방 (\d+)개: 일치 (\d+), 의심 (\d+), 판정 불가 (\d+)")
+
+
+def _mtime(path: Path) -> str | None:
+    return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds") if path.exists() else None
+
+
+def _verify_counts(path: Path) -> dict | None:
+    """verify.md 머리의 방 수·일치·의심·판정 불가. 파일이 없거나 형식이 다르면 None."""
+    try:
+        hit = _VERIFY_LINE.search(path.read_text(encoding="utf-8")[:600])
+    except OSError:
+        return None
+    return dict(zip(("rooms", "ok", "suspect", "undecidable"), map(int, hit.groups()))) if hit else None
 
 
 def collect_status(archive: Path) -> dict:
-    """백업 폴더의 현황. 읽기만 하며, 파일이 없으면 해당 값은 None이다."""
-    def mtime(name: str) -> str | None:
-        path = archive / name
-        return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds") if path.exists() else None
-
+    """작업별 상태(빠르게 읽는 것만). 파일이 없으면 해당 값은 None이다."""
     state = read_json(archive / "walk_state.json")
     inbox = archive / "_inbox"
-    return {"archiveExists": archive.exists(), "rooms": sum(1 for _ in archive.glob("*/manifest.json")),
-            "coveredThrough": state.get("coveredThrough"), "failed": len(state.get("failed", [])),
-            "snapshotAt": mtime("cloud_snapshot.json"), "verifiedAt": mtime("verify.md"), "pendingExports": len(list(inbox.glob("*.txt"))) if inbox.exists() else 0}
+    return {"archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"), "failed": len(state.get("failed", [])),
+            "pendingExports": len(list(inbox.glob("*.txt"))) if inbox.exists() else 0,
+            "snapshotAt": _mtime(archive / "cloud_snapshot.json"), "syncAt": _mtime(archive / "sync_state.json"),
+            "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / "verify.md")}
+
+
+def collect_data_stats(archive: Path) -> dict:
+    """백업 폴더에 실제로 저장된 데이터의 양. 방마다 파일을 읽으므로 오래 걸릴 수 있다(읽기만 한다)."""
+    rooms = local_rooms = messages = text_bytes = trashed = 0
+    first = last = last_backup = ""
+    kinds = {"photo": [0, 0], "video": [0, 0], "file": [0, 0]}  # [개수, 바이트]
+    for manifest in archive.glob("*/manifest.json"):
+        info, directory = read_json(manifest), manifest.parent
+        rooms += 1
+        local_rooms += is_local_id(info.get("id", ""))
+        messages += info.get("messageCount", 0)
+        first = min(filter(None, (first, info.get("firstDate") or "")), default="")
+        last = max(last, info.get("lastDate") or "")
+        last_backup = max(last_backup, info.get("lastBackupAt") or "")
+        text_bytes += sum(p.stat().st_size for p in (directory / "messages").glob("*.txt"))
+        index = read_json(directory / "attachments.json")
+        for kind, records in (("files", index.get("files", {})), ("media", index.get("media", {}))):
+            for rec in records.values():
+                trashed += "trashedAt" in rec
+                bucket = "file" if kind == "files" else "video" if Path(rec["name"]).suffix.lower() in VIDEO_EXTENSIONS else "photo"
+                kinds[bucket][0] += 1
+                kinds[bucket][1] += rec.get("size", 0)
+    return {"rooms": rooms, "localRooms": local_rooms, "messages": messages, "textBytes": text_bytes, "firstDate": first or None, "lastDate": last or None,
+            "lastBackupAt": last_backup or None, "trashed": trashed,
+            **{k: {"count": c, "bytes": b} for k, (c, b) in kinds.items()}}
+
+
+class StatsCache:
+    """collect_data_stats를 뒤에서 계산해 두고 화면 요청에는 마지막 결과를 바로 돌려준다(오래되었거나 작업이 끝났으면 다시 계산)."""
+
+    def __init__(self, archive: Path, ttl: float = STATS_TTL) -> None:
+        self.archive, self.ttl = archive, ttl
+        self._lock = threading.Lock()
+        self._value: dict | None = None
+        self._at = 0.0
+        self._busy = False
+
+    def get(self, job_ended_at: float | None = None) -> dict:
+        with self._lock:
+            stale = self._value is None or time.time() - self._at > self.ttl or (job_ended_at is not None and job_ended_at > self._at)
+            if stale and not self._busy:
+                self._busy = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+            return self._value or {"computing": True}
+
+    def _refresh(self) -> None:
+        started = time.time()
+        try:
+            value = collect_data_stats(self.archive)
+        except (OSError, ValueError):  # 쓰는 도중인 파일을 읽었으면 이번 집계는 건너뛰고 다음에 다시 한다
+            value = None
+        with self._lock:
+            if value is not None:
+                self._value, self._at = value, started
+            self._busy = False
+
+
+def open_folder(path: Path) -> None:
+    """파일 탐색기로 폴더를 연다."""
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=False)
 
 
 class Dashboard:
@@ -43,6 +124,8 @@ class Dashboard:
         self.archive, self.config = archive, config
         self.token = secrets.token_urlsafe(24)
         self.runner = JobRunner(archive)
+        self.stats = StatsCache(archive)
+        self.opener = open_folder
         self.quit_event = threading.Event()
 
     def features_view(self) -> dict:
@@ -53,7 +136,13 @@ class Dashboard:
         return public_view({"pinned_rows": pinned}) | {"stopKey": STOP_KEY}
 
     def state(self) -> dict:
-        return {"status": collect_status(self.archive), "job": self.runner.snapshot()}
+        job = self.runner.snapshot()
+        return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "job": job}
+
+    def open_archive(self) -> None:
+        if not self.archive.is_dir():
+            raise FeatureError("백업 폴더가 아직 없습니다. 먼저 대화를 내보내세요.")
+        self.opener(self.archive)  # 열 위치는 서버가 정한 백업 폴더뿐이다(화면이 경로를 정하지 못한다)
 
     def start_job(self, body: dict) -> None:
         feature = get_feature(str(body.get("feature", "")))
@@ -71,7 +160,8 @@ class Dashboard:
         except ConfigError as exc:
             raise FeatureError(str(exc)) from exc
         command = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "--config", str(self.config), *argv]
-        self.runner.start(feature.id, feature.title, command, feature.graceful_stop)
+        followup = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "verify"] if feature.verify_after else None
+        self.runner.start(feature.id, feature.title, command, feature.graceful_stop, followup)
 
     def make_handler(self):
         dash = self
@@ -134,6 +224,8 @@ class Dashboard:
                         dash.start_job(body)
                     elif path == "/api/stop":
                         dash.runner.stop(force=body.get("force") is True)
+                    elif path == "/api/open":
+                        dash.open_archive()
                     elif path == "/api/quit":
                         if dash.runner.running():
                             raise JobBusy("작업이 실행 중입니다. 먼저 멈춘 뒤 종료하세요.")

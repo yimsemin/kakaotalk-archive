@@ -8,7 +8,7 @@ import pytest
 
 from kakaotalk_archive import features
 from kakaotalk_archive.control import PROGRESS_FILE, STOP_FILE, RunControl, request_stop
-from kakaotalk_archive.dashboard import Dashboard, _bind, collect_status
+from kakaotalk_archive.dashboard import Dashboard, _bind, collect_data_stats, collect_status
 from kakaotalk_archive.features import FeatureError, build_argv, get_feature
 from kakaotalk_archive.jobs import JobBusy, JobRunner
 
@@ -20,7 +20,8 @@ def argv(feature_id, **values):
 def test_argv_comes_only_from_the_catalog():
     assert argv("backup") == ["run", "--yes"]
     assert argv("backup", scope="full", limit="3", max_minutes="30") == ["run", "--yes", "--full", "--limit", "3", "--max-minutes", "30.0"]
-    assert argv("backup", since="2026-01-01") == ["run", "--yes", "--since", "2026-01-01"]
+    assert argv("backup", scope="since", since="2026-01-01") == ["run", "--yes", "--since", "2026-01-01"]  # 날짜는 '기간 지정'을 골랐을 때만
+    assert argv("backup", save_mode="inbox") == ["run", "--yes", "--inbox-only"]
     assert argv("backup", scope="retry", read_unread=True) == ["run", "--yes", "--retry-failed", "--read-unread"]  # 안읽음·실패 재시도는 내보내기의 옵션이다
     assert argv("backup", scope="latest", pinned_rows="2") == ["run", "--yes"]  # 고정한 방 수는 설정 파일 값이라 명령 인자에 넣지 않는다
     assert argv("download", dry_run=True, max_gb="2") == ["download", "--headed", "--dry-run", "--max-gb", "2.0"]
@@ -28,10 +29,14 @@ def test_argv_comes_only_from_the_catalog():
 
 
 @pytest.mark.parametrize("feature_id, values", [
-    ("backup", {"scope": "full", "since": "2026-01-01"}),  # 함께 쓸 수 없음
+    ("backup", {"scope": "full", "since": "2026-01-01"}),  # 날짜는 '기간 지정'에서만 쓸 수 있음
     ("backup", {"scope": "retry", "since": "2026-01-01"}),
+    ("backup", {"since": "2026-01-01"}),
+    ("backup", {"scope": "since"}),  # 기간 지정인데 날짜가 없음
+    ("backup", {"save_mode": "x"}),
+    ("process", {}),  # 따로 실행하지 않는다(내보내기의 저장 방식으로 고른다)
     ("backup", {"pinned_rows": "-1"}),
-    ("backup", {"since": "어제"}),
+    ("backup", {"scope": "since", "since": "어제"}),
     ("backup", {"limit": "0"}),
     ("backup", {"limit": "abc"}),
     ("backup", {"scope": "x"}),
@@ -103,13 +108,38 @@ def test_runner_graceful_stop_only_signals(tmp_path):
 
 def test_status_reads_the_archive(tmp_path):
     assert collect_status(tmp_path / "none")["archiveExists"] is False
-    (tmp_path / "abc_방").mkdir()
-    (tmp_path / "abc_방" / "manifest.json").write_text("{}", encoding="utf-8")
     (tmp_path / "walk_state.json").write_text(json.dumps({"coveredThrough": "2026-11-15T14:46:59", "failed": ["A", "B"]}), encoding="utf-8")
     (tmp_path / "_inbox").mkdir()
     (tmp_path / "_inbox" / "00001.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "verify.md").write_text("# 검증 보고서\n\n- 방 10개: 일치 6, 의심 3, 판정 불가 1\n", encoding="utf-8")
     status = collect_status(tmp_path)
-    assert (status["rooms"], status["failed"], status["pendingExports"], status["coveredThrough"]) == (1, 2, 1, "2026-11-15T14:46:59")
+    assert (status["failed"], status["pendingExports"], status["coveredThrough"]) == (2, 1, "2026-11-15T14:46:59")
+    assert status["verify"] == {"rooms": 10, "ok": 6, "suspect": 3, "undecidable": 1}
+    assert status["snapshotAt"] is None and status["syncAt"] is None
+
+
+def write_room(root, name, manifest, messages=None, attachments=None):
+    room = root / name
+    (room / "messages").mkdir(parents=True)
+    (room / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for month, text in (messages or {}).items():
+        (room / "messages" / f"{month}.txt").write_text(text, encoding="utf-8")
+    if attachments is not None:
+        (room / "attachments.json").write_text(json.dumps(attachments), encoding="utf-8")
+
+
+def test_data_stats_split_photos_videos_files_and_flag_pc_only_rooms(tmp_path):
+    assert collect_data_stats(tmp_path)["rooms"] == 0
+    write_room(tmp_path, "abc_방", {"id": "abc", "messageCount": 3, "firstDate": "2020-01-02", "lastDate": "2021-03-04", "lastBackupAt": "2026-11-01T10:00:00+09:00"},
+               {"2020-01": "가나다"},
+               {"files": {"1": {"name": "x.pdf", "size": 100}, "2": {"name": "y.hwp", "size": 50, "trashedAt": 1}},
+                "media": {"3": {"name": "a.JPG", "size": 10}, "4": {"name": "b.mp4", "size": 1000}, "5": {"name": "c.gif", "size": 5}}})
+    write_room(tmp_path, "pc-1_나", {"id": "pc-1", "messageCount": 2, "firstDate": "2019-05-05", "lastDate": "2022-01-01", "lastBackupAt": "2026-11-02T10:00:00+09:00"}, {"2022-01": "ab"})
+    stats = collect_data_stats(tmp_path)
+    assert (stats["rooms"], stats["localRooms"], stats["messages"], stats["textBytes"]) == (2, 1, 5, len("가나다".encode()) + 2)
+    assert (stats["firstDate"], stats["lastDate"], stats["lastBackupAt"]) == ("2019-05-05", "2022-01-01", "2026-11-02T10:00:00+09:00")
+    assert stats["photo"] == {"count": 2, "bytes": 15} and stats["video"] == {"count": 1, "bytes": 1000}  # gif는 사진
+    assert stats["file"] == {"count": 2, "bytes": 150} and stats["trashed"] == 1
 
 
 @pytest.fixture
@@ -178,8 +208,48 @@ def test_pinned_rows_is_shown_from_the_config_and_saved_when_a_job_starts(server
     assert "pinned_rows = 4" in dash.config.read_text(encoding="utf-8")
 
     started = []  # 카카오톡을 건드리지 않도록 실제 실행은 가로챈다
-    dash.runner.start = lambda feature_id, title, command, graceful: started.append((feature_id, command, graceful))
+    dash.runner.start = lambda feature_id, title, command, graceful, followup=None: started.append((feature_id, command, graceful))
     assert run({"feature": "backup", "values": {"pinned_rows": "2", "scope": "retry", "read_unread": True}, "confirmed": True})[0] == 200
     assert "pinned_rows = 2  # 고정" in dash.config.read_text(encoding="utf-8")  # 설정 파일에 저장되고 주석은 남는다
     (feature_id, command, graceful), = started
     assert feature_id == "backup" and graceful and command[command.index("run"):] == ["run", "--yes", "--retry-failed", "--read-unread"]
+
+
+def test_open_endpoint_opens_only_the_archive_folder(server):
+    dash, port = server
+    opened = []
+    dash.opener = opened.append
+    assert call(port, "POST", "/api/open", {"path": "C:/Windows"}, token=dash.token)[0] == 200  # 화면이 보낸 경로는 쓰지 않는다
+    assert opened == [dash.archive]
+    assert call(port, "POST", "/api/open", {}, token=dash.token[:-1] + "x")[0] == 403
+    dash.archive = dash.archive / "none"
+    assert call(port, "POST", "/api/open", {}, token=dash.token)[0] == 400 and len(opened) == 1
+
+
+def test_state_carries_data_stats_once_computed(server):
+    dash, port = server
+    write_room(dash.archive, "abc_방", {"id": "abc", "messageCount": 1}, {"2020-01": "x"}, {"files": {}, "media": {}})
+    assert wait_for(lambda: json.loads(call(port, "GET", "/api/state", token=dash.token)[1])["data"].get("rooms") == 1)
+
+
+def test_followup_runs_after_a_normal_finish_but_not_after_failure_or_stop(tmp_path):
+    py = lambda code: [sys.executable, "-c", code]
+    runner = JobRunner(tmp_path)
+    runner.start("x", "본 작업", py("print('본')"), graceful=False, followup=py("print('점검')"))
+    assert runner.running()
+    assert wait_for(lambda: runner.snapshot()["state"] == "done")
+    job = runner.snapshot()
+    assert job["exitCode"] == 0 and job["log"][0] == "본" and "점검" in job["log"]
+
+    runner.start("x", "실패", py("import sys; sys.exit(2)"), graceful=False, followup=py("print('점검')"))
+    assert wait_for(lambda: runner.snapshot()["state"] == "done")
+    assert runner.snapshot()["exitCode"] == 2 and "점검" not in runner.snapshot()["log"]
+
+    runner.start("x", "느림", py("import time; time.sleep(60)"), graceful=False, followup=py("print('점검')"))
+    runner.stop()
+    assert wait_for(lambda: runner.snapshot()["state"] == "done")
+    assert "점검" not in runner.snapshot()["log"]
+
+
+def test_only_export_and_download_are_followed_by_a_check():
+    assert {f.id for f in features.FEATURES if f.verify_after} == {"backup", "download"}

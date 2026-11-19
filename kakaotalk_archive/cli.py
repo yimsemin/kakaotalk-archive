@@ -24,6 +24,7 @@ NOTICE = """\
 - 지난번에 확인한 시각 이후에 바뀐 방만 처리하고, 그 이전 방이 연달아 나오면 멈춥니다(--full은 끝까지, --since는 그 날짜까지).
 - 카카오톡 PC가 로그인되어 '채팅' 탭의 '전체'가 보이는 상태여야 합니다.
 - 실행 중에는 마우스와 키보드를 건드리지 마세요. 절전이 꺼져 있어야 합니다.
+- 진행되는 동안 휴대폰이나 다른 기기에서 대화를 읽거나 보내지 마세요. 목록 순서와 안읽음 상태가 바뀌어 방을 놓칠 수 있습니다.
 - 멈추려면 {stop_key} 키를 누르세요. 처리 중이던 방까지 마치고 멈추며, 그때까지 내보낸 내용은 저장합니다.
 """
 
@@ -51,6 +52,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--retry-failed", action="store_true", help="순회하지 않고 walk_state.json의 failed에 있는 방을 이름으로 검색해 다시 내보낸다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
+    run.add_argument("--inbox-only", action="store_true", help="내보내기만 하고 백업은 갱신하지 않는다(내보낸 파일은 <archive>/_inbox에 남고, 다음 run·process 때 저장된다)")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
     snap = sub.add_parser("snapshot", help="톡클라우드에서 방 목록·첨부 파일명 스냅샷을 모은다")
     snap.add_argument("--out", type=Path, help="저장 위치 (기본 <archive>/cloud_snapshot.json)")
@@ -204,19 +206,23 @@ def _export_from_kakaotalk(args, policy: Policy, control: RunControl):
     return walk, unread, retry, code
 
 
-def _save_inbox(args, policy: Policy, walk=None, unread=None, retry=None) -> None:
-    """_inbox를 매칭·저장하고 보고서를 출력한다. 내보내기에 실패한 방은 walk_state.json의 failed에 쌓는다."""
+def _record_failures(args, saved_titles: set[str], walk=None, unread=None, retry=None) -> None:
+    """내보내기에 실패한 방을 walk_state.json의 failed에 쌓는다(이번에 저장된 방은 뺀다)."""
     from .walk_policy import record_failures
 
-    report = process_inbox(args.archive, _cloud_path(args), policy)
-    print(report.markdown())
     if walk is None and unread is None and retry is None:
         return
     failed = (walk.export_failures if walk else []) + (unread.export_failures if unread else []) + (retry.not_found + retry.failed if retry else [])
-    saved_titles = {t for _, t, *_ in report.saved} | {t for t, _ in report.local}
     remaining = record_failures(args.archive, failed, saved_titles)
     if remaining:
         print(f"내보내기 실패(누적 {len(remaining)}개, archive/walk_state.json의 failed):", ", ".join(remaining))
+
+
+def _save_inbox(args, policy: Policy, walk=None, unread=None, retry=None) -> None:
+    """_inbox를 매칭·저장하고 보고서를 출력한다."""
+    report = process_inbox(args.archive, _cloud_path(args), policy)
+    print(report.markdown())
+    _record_failures(args, {t for _, t, *_ in report.saved} | {t for t, _ in report.local}, walk, unread, retry)
 
 
 def _run(args, policy: Policy) -> int:
@@ -228,8 +234,12 @@ def _run(args, policy: Policy) -> int:
     control, code = RunControl(args.archive, "run"), EXIT_STOPPED
     try:
         walk, unread, retry, code = _export_from_kakaotalk(args, policy, control)
-        control.update("저장 처리")
-        _save_inbox(args, policy, walk, unread, retry)
+        if args.inbox_only:
+            _record_failures(args, set(), walk, unread, retry)
+            print(f"백업은 갱신하지 않았습니다. 내보낸 파일은 {args.archive / '_inbox'}에 있고, 다음 run(또는 process)에서 저장됩니다.")
+        else:
+            control.update("저장 처리")
+            _save_inbox(args, policy, walk, unread, retry)
         if walk is not None and not walk.exported and not walk.stopped_by_rule and not code:
             code = EXIT_NOTHING_DONE
         return code

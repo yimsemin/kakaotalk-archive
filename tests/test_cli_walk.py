@@ -129,6 +129,15 @@ def test_user_stop_skips_unread_phase_keeps_saved_exports_and_leaves_the_baselin
     assert progress["state"] == "finished" and progress["exitCode"] == 2
 
 
+def test_inbox_only_exports_without_updating_the_backup_but_records_failures(run, capsys):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(export_failures=["A"])
+    assert go("--inbox-only") == 0
+    assert not (archive / "report.md").exists() and not (archive / "index.md").exists()  # 저장(매칭·병합)은 하지 않는다
+    assert state(archive)["failed"] == ["A"]
+    assert "백업은 갱신하지 않았습니다" in capsys.readouterr().out
+
+
 def test_retry_failed_searches_only_recorded_names_and_keeps_unfound_ones(run):
     go, calls, behavior, archive = run
     behavior["walk"] = FakeWalk(export_failures=["A", "B", "행 7"])

@@ -16,6 +16,7 @@ from pathlib import Path
 from .control import PROGRESS_FILE, clear_signals, request_stop
 from .jsonio import read_json
 
+FOLLOWUP_AFTER = (0, 1)  # 본 작업이 이 종료 코드로 끝나야 이어서 실행한다(0 정상, 1 확인할 항목이 있었지만 저장은 됨)
 LOG_LINES = 400  # 화면에 보여 줄 최근 출력 줄 수
 
 
@@ -44,29 +45,42 @@ class JobRunner:
         self._job: dict | None = None
         self._lines: deque[str] = deque(maxlen=LOG_LINES)
 
-    def start(self, feature_id: str, title: str, argv: list[str], graceful: bool) -> None:
-        """argv(실행할 전체 명령)를 새 작업으로 시작한다."""
+    def start(self, feature_id: str, title: str, argv: list[str], graceful: bool, followup: list[str] | None = None) -> None:
+        """argv(실행할 전체 명령)를 새 작업으로 시작한다. followup이 있으면 작업이 정상으로 끝난 뒤(사용자가 멈춘 경우 제외) 이어서 실행한다."""
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
+            if self.running():
                 raise JobBusy("다른 작업이 실행 중입니다. 끝나거나 멈춘 뒤에 실행하세요.")
             clear_signals(self.archive)
             self._lines.clear()
             env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
             kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
-            self._proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kwargs)
+            self._spawn_kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "env": env, **kwargs}
+            self._proc = subprocess.Popen(argv, **self._spawn_kwargs)
             self._job = {"feature": feature_id, "title": title, "graceful": graceful, "startedAt": time.time(), "endedAt": None,
                          "stopRequested": False, "forced": False, "exitCode": None}
-            threading.Thread(target=self._pump, args=(self._proc, self._job), daemon=True).start()
+            threading.Thread(target=self._pump, args=(self._proc, self._job, followup), daemon=True).start()
 
-    def _pump(self, proc: subprocess.Popen, job: dict) -> None:
+    def _drain(self, proc: subprocess.Popen) -> int:
         for raw in proc.stdout:
             self._lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
-        code = proc.wait()
+        return proc.wait()
+
+    def _pump(self, proc: subprocess.Popen, job: dict, followup: list[str] | None) -> None:
+        code = self._drain(proc)
+        if followup and code in FOLLOWUP_AFTER:
+            with self._lock:  # 두 프로세스 사이에도 '실행 중'이어야 하므로 endedAt은 아직 두지 않는다
+                second = None
+                if not job["stopRequested"]:
+                    self._lines.extend(["", "--- 이어서 기본 점검을 실행합니다 ---"])
+                    job["graceful"] = False  # 점검은 바로 끝낼 수 있다
+                    second = self._proc = subprocess.Popen(followup, **self._spawn_kwargs)
+            if second is not None:
+                self._drain(second)  # 작업 결과(exitCode)는 본 작업의 것을 쓴다
         with self._lock:
             job["exitCode"], job["endedAt"] = code, time.time()
 
     def running(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        return self._job is not None and self._job["endedAt"] is None
 
     def stop(self, force: bool = False) -> None:
         """멈춤을 요청한다. 처리 중이던 방까지 마치고 멈추는 작업은 신호만 보내고, force이거나 그런 작업이 아니면 바로 끝낸다."""
