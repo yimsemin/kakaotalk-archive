@@ -14,14 +14,13 @@
 - `run --inbox-only`: 내보내기만 하고 백업은 갱신하지 않는다(파일은 `archive/_inbox`에 남고 다음 `run`·`process`에서 저장).
 - 순회 멈춤: 키보드의 F9 키 또는 대시보드의 [멈추기]로 처리 중이던 방까지 마치고 멈추며, 그때까지 내보낸 내용은 저장한다. 진행 상황은 `archive/progress.json`에 기록한다.
 - 조사 결과(`docs/findings.md`), 계획(`docs/plan.md`), 순회 실행 절차(`docs/runbook.md`), 화면 진단 스크립트(`scripts/`), 테스트.
-
 - `download`가 받은 파일·사진·동영상의 수정 시각을 방에 올라온 시각으로 맞춘다(이미 받은 파일도 다음 실행 때 바로잡음).
 - 설정 예시(`config.example.toml`)와 설정 검증(알 수 없는 키·잘못된 값은 오류로 중단), GitHub Actions 테스트(Windows).
 
 ### Changed
 - uv 캐시를 프로젝트 안(`.cache/uv`)에 둔다(`pyproject.toml`의 `[tool.uv] cache-dir`). 프로젝트 폴더를 지우면 캐시도 함께 지워진다.
 - `run`·`process`의 `--cloud`와 `snapshot --out`은 기본으로 `<archive>/cloud_snapshot.json`을 쓴다.
-- 구조 정리: CLI·파이프라인·순회·다운로드를 단계별 함수로 나누고 설정·보고서·JSON 쓰기·이전 버전 정리(`legacy`)를 별도 모듈로 분리, `snapshot`과 `download`가 톡클라우드 세션·목록 조회 코드를 공유, 테스트를 모듈별로 나눔.
+- 구조 정리: CLI·파이프라인·순회·다운로드를 단계별 함수로 나누고 설정·보고서·JSON 쓰기·이전 버전 정리(`legacy`)를 별도 모듈로 분리, `run` 흐름과 결과 문구를 `runner`로 분리, 방 폴더의 첨부 기록(`attachments.json`) 읽기·쓰기를 `store`로 통일, `snapshot`과 `download`가 톡클라우드 세션·목록 조회 코드를 공유, 테스트를 모듈별로 나눔.
 - 클라우드 방과 맞지 않는 방이 메시지 본문 없이 입퇴장 기록뿐이거나 비어 있으면 저장하지 않고 보고서에 "내용 없어 저장 안 함"으로 올린다.
 - `verify`의 "내보내기에만 있는 파일" 항목에 백업 뒤에도 남으면 보관 기간 만료라는 안내를 붙인다.
 

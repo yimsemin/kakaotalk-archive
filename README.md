@@ -40,7 +40,7 @@ uv run pytest
 
 ## 설정
 
-설정은 선택입니다. [config.example.toml](config.example.toml)을 `config.local.toml`로 복사해 고칩니다(git에 올라가지 않음). 제외·허용할 방(`[backup]`), 이름이 같은 방의 대응(`[match]`), 맨 위에 고정한 방 수(`[walk]`)를 정하며, `[backup]`·`[walk]`의 알 수 없는 키나 잘못된 값은 오류로 알립니다(그 밖의 항목은 무시).
+설정은 선택입니다. [config.example.toml](config.example.toml)을 `config.local.toml`로 복사해 고칩니다(git에 올라가지 않음). 제외·허용할 방(`[backup]`), 이름이 같은 방의 대응(`[match]`), 맨 위에 고정한 방 수(`[walk]`), 톡클라우드 정리를 허용할 방(`[cleanup]`)을 정하며, `[match]`를 뺀 항목의 알 수 없는 키나 잘못된 값은 오류로 알립니다(그 밖의 항목은 무시).
 
 ## 읽음 처리 안내
 
