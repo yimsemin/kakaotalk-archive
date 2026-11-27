@@ -1,10 +1,11 @@
 import asyncio
 import hashlib
+from contextlib import asynccontextmanager
 
 import pytest
 
 from kakaotalk_archive import cleanup
-from kakaotalk_archive.cleanup import CleanupError, build_plan, run_cleanup, trash_body, trash_candidates
+from kakaotalk_archive.cleanup import CleanupError, build_plan, run_cleanup, run_cleanup_list, trash_body, trash_candidates
 from kakaotalk_archive.config import Policy
 from kakaotalk_archive.jsonio import read_json, write_json
 
@@ -107,3 +108,46 @@ def test_mark_trashed_excludes_from_next_plan(tmp_path):
     cleanup.mark_trashed(d, plan.candidates)
     assert [c.id for c in build_plan(d, RID, ("FILE",)).candidates] == ["b"]
     assert (d / "files" / plan.candidates[0].name).exists()  # 로컬 파일은 남는다
+
+
+def test_list_moves_only_listed_items_and_skips_server_mismatch(tmp_path, monkeypatch, fake_server):
+    d = make_room(tmp_path, {"a": b"aaa", "b": b"bbb", "c": b"ccc"})  # c는 목록에 없다
+    listing = tmp_path / "list.csv"
+    listing.write_text(f"방 ID,백업 파일명\n{RID},0_a.bin\n{RID},1_b.bin\n{RID},없는파일.bin\n", encoding="utf-8-sig")
+    page = FakePage({"a": 3, "c": 3})  # b는 서버에 없다
+
+    @asynccontextmanager
+    async def session(*_):
+        yield None, page
+
+    monkeypatch.setattr(cleanup, "open_session", session)
+
+    def run(token, policy=Policy(cleanup_allow={RID})):
+        return asyncio.run(run_cleanup_list(None, tmp_path, listing, policy, ("FILE",), 0, token, log=quiet))
+
+    plans = run(None)
+    assert [c.id for c in plans[0].candidates] == ["a", "b"] and len(plans[0].skipped) == 1
+    assert page.trashed == []
+    run(read_json(tmp_path / "cleanup_plan.json")["token"])
+    assert page.trashed == ["a"]
+    files = read_json(d / "attachments.json")["files"]
+    assert [i for i, rec in files.items() if "trashedAt" in rec] == ["a"]
+    with pytest.raises(CleanupError, match="allow"):
+        run(None, Policy())
+
+
+def test_failure_midway_records_what_was_moved(tmp_path, monkeypatch, fake_server):
+    d = make_room(tmp_path, {"a": b"aaa", "b": b"bbb"})
+    monkeypatch.setattr(cleanup, "BATCH", 1)
+
+    class FailsSecond(FakePage):
+        async def evaluate(self, js, arg):
+            if self.trashed:
+                return {"status": 500}
+            return await super().evaluate(js, arg)
+
+    moved = []
+    plan = build_plan(d, RID, ("FILE",))
+    with pytest.raises(CleanupError, match="HTTP 500"):
+        asyncio.run(trash_candidates(FailsSecond({"a": 3, "b": 3}), plan, quiet, pause=0, on_done=moved.extend))
+    assert [c.id for c in moved] == ["a"]
