@@ -1,5 +1,7 @@
 """톡클라우드 정리: 로컬에 검증된 항목만 휴지통으로 옮긴다(영구 삭제 없음). 대상은 방 하나 또는 목록 CSV다.
 
+후보 제안(suggest)은 첨부 기록만 읽어 방별 용량을 합산하고, 목록 CSV의 초안을 만든다.
+
 기본은 dry-run이다. 후보를 계산해 계획 파일과 승인 토큰을 보여 줄 뿐 톡클라우드에는 접속하지 않는다.
 사용자가 같은 조건에 `--approve <토큰>`을 주면 서버의 현재 항목과 한 번 더 대조한 뒤 `POST /trashcan`으로 옮긴다.
 삭제한 항목은 방의 attachments.json 기록에 `trashedAt`을 남기고, 로컬 파일은 그대로 둔다.
@@ -10,6 +12,7 @@ import asyncio
 import csv
 import hashlib
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from .clock import now_iso
@@ -23,6 +26,8 @@ from .verify import file_hash
 TRASH_URL = f"{API}/trashcan"
 BATCH = 20  # 한 요청에 보내는 항목 수(서버 한도는 100)
 LIST_COLUMNS = ("방 ID", "백업 파일명")  # 목록 CSV에서 읽는 열
+SUGGEST_COLUMNS = (*LIST_COLUMNS, "대화방", "종류", "MB", "올린 날짜")  # 후보 목록 CSV의 열
+KIND_LABELS = {"FILE": "첨부", "MEDIA": "사진·동영상"}
 # 페이지 안에서 실행한다. 성공(2xx) 여부만 돌려준다.
 JS_TRASH = """async ([url, body]) => {
   const r = await fetch(url, {method: 'POST', credentials: 'include', redirect: 'error',
@@ -64,6 +69,17 @@ def find_room_dir(root: Path, room_id: str) -> Path:
     return found[0]
 
 
+def local_problem(path: Path, rec: dict) -> str:
+    """해시를 계산하지 않고 알 수 있는, 후보에서 빼야 하는 이유. 없으면 빈 문자열."""
+    if "expectedSize" in rec:
+        return "서버 목록 크기와 달랐던 항목"
+    if not path.exists():
+        return "로컬 파일 없음"
+    if path.stat().st_size != rec["size"]:
+        return "로컬 크기가 기록과 다름"
+    return ""
+
+
 def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int = 0, names: set[str] | None = None) -> Plan:
     """attachments.json의 항목 중 파일이 있고 크기·SHA-256이 기록과 같은 것만 후보로 삼는다. 해시는 지금 다시 계산한다.
 
@@ -83,12 +99,8 @@ def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int
                 if names is not None:
                     plan.skipped.append(f"{rec['name']}: 이미 휴지통으로 옮긴 항목")
                 continue
-            if "expectedSize" in rec:
-                plan.skipped.append(f"{rec['name']}: 서버 목록 크기와 달랐던 항목")
-            elif not path.exists():
-                plan.skipped.append(f"{rec['name']}: 로컬 파일 없음")
-            elif path.stat().st_size != rec["size"]:
-                plan.skipped.append(f"{rec['name']}: 로컬 크기가 기록과 다름")
+            if problem := local_problem(path, rec):
+                plan.skipped.append(f"{rec['name']}: {problem}")
             elif file_hash(path) != rec["sha256"]:
                 plan.skipped.append(f"{rec['name']}: 로컬 SHA-256이 기록과 다름")
             else:
@@ -97,6 +109,66 @@ def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int
     if limit:
         plan.candidates = plan.candidates[:limit]
     return plan
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    room_id: str
+    room: str  # 방 폴더 이름의 제목
+    kind: str
+    name: str
+    size: int
+    created: datetime
+
+
+def suggest(root: Path, kinds: tuple[str, ...], room_ids: set[str] | None = None, older_than: datetime | None = None,
+            min_bytes: int = 0) -> list[Suggestion]:
+    """첨부 기록에서 아직 옮기지 않았고 로컬 파일의 크기가 맞는 항목을 큰 순서로 돌려준다.
+
+    SHA-256은 여기서 계산하지 않는다(전체를 읽으면 오래 걸린다). 옮기기 전의 cleanup이 다시 계산한다."""
+    if room_ids:
+        directories = [find_room_dir(root, room_id) for room_id in sorted(room_ids)]
+    else:
+        directories = sorted(d for d in root.glob("*_*") if d.is_dir())
+    found: list[Suggestion] = []
+    for directory in directories:
+        room_id, _, title = directory.name.partition("_")
+        if not room_id:  # _inbox 같은 방이 아닌 폴더
+            continue
+        index = load_index(directory)
+        for kind in kinds:
+            for rec in index[VERTICALS[kind]].values():
+                created = datetime.fromtimestamp(int(rec["createdAt"]) / 1000)
+                if "trashedAt" in rec or rec["size"] < min_bytes or (older_than and created >= older_than):
+                    continue
+                if not local_problem(directory / VERTICALS[kind] / rec["name"], rec):
+                    found.append(Suggestion(room_id, title, kind, rec["name"], rec["size"], created))
+    return sorted(found, key=lambda s: (-s.size, s.room_id, s.name))
+
+
+def room_totals(items: list[Suggestion]) -> list[tuple[str, str, int, int]]:
+    """(방 ID, 제목, 개수, 바이트)를 용량이 큰 순서로."""
+    totals: dict[str, list] = {}
+    for s in items:
+        row = totals.setdefault(s.room_id, [s.room_id, s.room, 0, 0])
+        row[2] += 1
+        row[3] += s.size
+    return sorted((tuple(r) for r in totals.values()), key=lambda r: (-r[3], r[0]))
+
+
+def write_list(path: Path, items: list[Suggestion]) -> None:
+    """cleanup --list가 읽는 CSV를 새로 만든다. 사용자가 고친 목록을 덮어쓰지 않도록 이미 있는 파일은 거절한다."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "x", encoding="utf-8-sig", newline="") as fh:  # BOM: 엑셀에서 한글이 깨지지 않게
+            writer = csv.writer(fh)
+            writer.writerow(SUGGEST_COLUMNS)
+            writer.writerows((s.room_id, s.name, s.room, KIND_LABELS[s.kind], f"{s.size / 1e6:.2f}", f"{s.created:%Y-%m-%d}")
+                             for s in items)
+    except FileExistsError as exc:
+        raise CleanupError(f"이미 있는 파일이라 덮어쓰지 않습니다. 다른 이름을 지정하세요: {path}") from exc
+    except OSError as exc:
+        raise CleanupError(f"목록을 쓰지 못했습니다: {path} ({exc})") from exc
 
 
 def read_list(path: Path) -> dict[str, set[str]]:

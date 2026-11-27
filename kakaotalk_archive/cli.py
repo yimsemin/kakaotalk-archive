@@ -1,9 +1,10 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / cleanup(휴지통 정리) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
 from __future__ import annotations
 
 import argparse
 import asyncio
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from .cloud import CloudError
@@ -31,6 +32,15 @@ NOTICE_UNREAD = """\
 """
 
 CLOUD_HELP = "톡클라우드 스냅샷 JSON (기본 <archive>/cloud_snapshot.json)"
+KINDS = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}  # --kind 값 → 톡클라우드 종류
+SUGGEST_ROOMS = 30  # suggest가 화면에 보여 주는 방 수
+
+
+def _date(text: str) -> datetime:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"날짜는 YYYY-MM-DD 형식이어야 합니다: {text}") from None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -66,11 +76,17 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
     ver = sub.add_parser("verify", help="백업을 검증해 일치/의심/판정 불가를 보고한다(읽기 전용)")
     ver.add_argument("--hash", action="store_true", help="받은 파일의 SHA-256을 다시 계산한다(오래 걸림)")
+    sug = sub.add_parser("suggest", help="휴지통으로 옮길 후보를 방별 용량으로 보여 주고 목록 CSV를 만든다(톡클라우드에 접속하지 않음)")
+    sug.add_argument("--room", action="append", help="이 방 ID만 본다(여러 번 지정 가능)")
+    sug.add_argument("--kind", choices=tuple(KINDS), default="all", help="볼 종류(기본 all)")
+    sug.add_argument("--older-than", type=_date, metavar="YYYY-MM-DD", help="이 날짜보다 먼저 올라온 항목만")
+    sug.add_argument("--min-mb", type=float, default=0, help="이 크기(MB) 이상인 항목만")
+    sug.add_argument("--out", type=Path, help="후보를 cleanup --list에 쓸 CSV로 저장한다(이미 있는 파일은 덮어쓰지 않음)")
     clean = sub.add_parser("cleanup", help="로컬에 검증된 톡클라우드 항목을 지정한 방이나 목록에서 휴지통으로 옮긴다(기본 dry-run)")
     target = clean.add_mutually_exclusive_group(required=True)
     target.add_argument("--room", help="정리할 방 ID(설정의 [cleanup] allow에 있어야 함)")
     target.add_argument("--list", type=Path, help="정리할 항목 목록 CSV(열: 방 ID, 백업 파일명). 목록의 방은 모두 [cleanup] allow에 있어야 함")
-    clean.add_argument("--kind", choices=("files", "media", "all"), default="all", help="정리할 종류(기본 all)")
+    clean.add_argument("--kind", choices=tuple(KINDS), default="all", help="정리할 종류(기본 all)")
     clean.add_argument("--limit", type=int, default=0, help="후보를 오래된 순으로 이 개수까지만(시험용, 0=제한 없음)")
     clean.add_argument("--approve", metavar="토큰", help="dry-run이 보여 준 승인 토큰. 있어야만 실제로 휴지통으로 옮긴다")
     clean.add_argument("--profile", type=Path, default=Path(".browser-profile"))
@@ -120,10 +136,27 @@ def _download(args, policy: Policy) -> int:
     return EXIT_PROBLEM if stats.failed or stats.rate_limited else EXIT_OK
 
 
+def _suggest(args) -> int:
+    from .cleanup import room_totals, suggest, write_list
+
+    items = suggest(args.archive, KINDS[args.kind], set(args.room or ()), args.older_than, int(args.min_mb * 1e6))
+    rooms = room_totals(items)
+    print(f"후보 {len(items)}개, {sum(s.size for s in items) / 1e9:.2f} GB, 방 {len(rooms)}개 (로컬 백업 기록 기준)")
+    for room_id, title, count, size in rooms[:SUGGEST_ROOMS]:
+        print(f"  {size / 1e9:8.2f} GB  {count:6}개  {room_id}  {title}")
+    if len(rooms) > SUGGEST_ROOMS:
+        print(f"  … 그 밖의 방 {len(rooms) - SUGGEST_ROOMS}개")
+    if args.out and items:
+        write_list(args.out, items)
+        print(f"목록 저장: {args.out}\n옮기지 않을 줄을 지우고, 남은 방을 설정의 [cleanup] allow에 넣은 뒤 cleanup --list로 실행하세요")
+    print("휴지통으로 옮긴 파일은 영구 삭제해야 톡클라우드 사용 용량이 줄어듭니다")
+    return EXIT_OK
+
+
 def _cleanup(args, policy: Policy) -> int:
     from .cleanup import run_cleanup, run_cleanup_list  # Playwright는 승인 후 실행에서만 쓰인다
 
-    kinds = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}[args.kind]
+    kinds = KINDS[args.kind]
     run, target = (run_cleanup_list, args.list) if args.list else (run_cleanup, args.room)
     result = asyncio.run(run(args.profile, args.archive, target, policy, kinds, args.limit, args.approve, args.headed))
     skipped = [line for plan in (result if args.list else [result]) for line in plan.skipped]
@@ -167,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
             return _verify(args)
         if args.cmd == "dashboard":
             return _dashboard(args)
+        if args.cmd == "suggest":
+            return _suggest(args)
         policy = load_policy(args.config)
         if args.cmd == "download":
             return _download(args, policy)
