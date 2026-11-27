@@ -66,8 +66,10 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
     ver = sub.add_parser("verify", help="백업을 검증해 일치/의심/판정 불가를 보고한다(읽기 전용)")
     ver.add_argument("--hash", action="store_true", help="받은 파일의 SHA-256을 다시 계산한다(오래 걸림)")
-    clean = sub.add_parser("cleanup", help="로컬에 검증된 톡클라우드 항목을 지정한 방에서 휴지통으로 옮긴다(기본 dry-run)")
-    clean.add_argument("--room", required=True, help="정리할 방 ID(설정의 [cleanup] allow에 있어야 함)")
+    clean = sub.add_parser("cleanup", help="로컬에 검증된 톡클라우드 항목을 지정한 방이나 목록에서 휴지통으로 옮긴다(기본 dry-run)")
+    target = clean.add_mutually_exclusive_group(required=True)
+    target.add_argument("--room", help="정리할 방 ID(설정의 [cleanup] allow에 있어야 함)")
+    target.add_argument("--list", type=Path, help="정리할 항목 목록 CSV(열: 방 ID, 백업 파일명). 목록의 방은 모두 [cleanup] allow에 있어야 함")
     clean.add_argument("--kind", choices=("files", "media", "all"), default="all", help="정리할 종류(기본 all)")
     clean.add_argument("--limit", type=int, default=0, help="후보를 오래된 순으로 이 개수까지만(시험용, 0=제한 없음)")
     clean.add_argument("--approve", metavar="토큰", help="dry-run이 보여 준 승인 토큰. 있어야만 실제로 휴지통으로 옮긴다")
@@ -119,11 +121,13 @@ def _download(args, policy: Policy) -> int:
 
 
 def _cleanup(args, policy: Policy) -> int:
-    from .cleanup import run_cleanup  # Playwright는 승인 후 실행에서만 쓰인다
+    from .cleanup import run_cleanup, run_cleanup_list  # Playwright는 승인 후 실행에서만 쓰인다
 
     kinds = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}[args.kind]
-    plan = asyncio.run(run_cleanup(args.profile, args.archive, args.room, policy, kinds, args.limit, args.approve, args.headed))
-    for line in plan.skipped[:30]:
+    run, target = (run_cleanup_list, args.list) if args.list else (run_cleanup, args.room)
+    result = asyncio.run(run(args.profile, args.archive, target, policy, kinds, args.limit, args.approve, args.headed))
+    skipped = [line for plan in (result if args.list else [result]) for line in plan.skipped]
+    for line in skipped[:30]:
         print("  후보 제외:", line)
     return EXIT_OK
 

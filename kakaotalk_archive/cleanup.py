@@ -1,4 +1,4 @@
-"""톡클라우드 정리: 로컬에 검증된 항목만 방 단위로 휴지통으로 옮긴다(영구 삭제 없음).
+"""톡클라우드 정리: 로컬에 검증된 항목만 휴지통으로 옮긴다(영구 삭제 없음). 대상은 방 하나 또는 목록 CSV다.
 
 기본은 dry-run이다. 후보를 계산해 계획 파일과 승인 토큰을 보여 줄 뿐 톡클라우드에는 접속하지 않는다.
 사용자가 같은 조건에 `--approve <토큰>`을 주면 서버의 현재 항목과 한 번 더 대조한 뒤 `POST /trashcan`으로 옮긴다.
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,7 @@ from .verify import file_hash
 
 TRASH_URL = f"{API}/trashcan"
 BATCH = 20  # 한 요청에 보내는 항목 수(서버 한도는 100)
+LIST_COLUMNS = ("방 ID", "백업 파일명")  # 목록 CSV에서 읽는 열
 # 페이지 안에서 실행한다. 성공(2xx) 여부만 돌려준다.
 JS_TRASH = """async ([url, body]) => {
   const r = await fetch(url, {method: 'POST', credentials: 'include', redirect: 'error',
@@ -62,15 +64,24 @@ def find_room_dir(root: Path, room_id: str) -> Path:
     return found[0]
 
 
-def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int = 0) -> Plan:
-    """attachments.json의 항목 중 파일이 있고 크기·SHA-256이 기록과 같은 것만 후보로 삼는다. 해시는 지금 다시 계산한다."""
+def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int = 0, names: set[str] | None = None) -> Plan:
+    """attachments.json의 항목 중 파일이 있고 크기·SHA-256이 기록과 같은 것만 후보로 삼는다. 해시는 지금 다시 계산한다.
+
+    names를 주면 그 파일명의 항목만 보고, 기록에서 찾지 못한 이름과 이미 옮긴 이름은 skipped에 남긴다."""
     index = load_index(directory)
     plan = Plan(room_id, [])
+    unseen = set(names or ())
     for kind in kinds:
         folder = directory / VERTICALS[kind]
         for item_id, rec in sorted(index[VERTICALS[kind]].items(), key=lambda kv: kv[1]["createdAt"]):
             path = folder / rec["name"]
+            if names is not None:
+                if rec["name"] not in names:
+                    continue
+                unseen.discard(rec["name"])
             if "trashedAt" in rec:
+                if names is not None:
+                    plan.skipped.append(f"{rec['name']}: 이미 휴지통으로 옮긴 항목")
                 continue
             if "expectedSize" in rec:
                 plan.skipped.append(f"{rec['name']}: 서버 목록 크기와 달랐던 항목")
@@ -82,9 +93,28 @@ def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int
                 plan.skipped.append(f"{rec['name']}: 로컬 SHA-256이 기록과 다름")
             else:
                 plan.candidates.append(Candidate(kind, item_id, rec["name"], rec["size"], rec["sha256"]))
+    plan.skipped += [f"{name}: 첨부 기록에 없음" for name in sorted(unseen)]
     if limit:
         plan.candidates = plan.candidates[:limit]
     return plan
+
+
+def read_list(path: Path) -> dict[str, set[str]]:
+    """목록 CSV를 {방 ID: 파일명 집합}으로 읽는다."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if not set(LIST_COLUMNS) <= set(reader.fieldnames or ()):
+                raise CleanupError(f"목록에 필요한 열이 없습니다: {', '.join(LIST_COLUMNS)}")
+            targets: dict[str, set[str]] = {}
+            for row in reader:
+                room_id, name = ((row[c] or "").strip() for c in LIST_COLUMNS)
+                if not room_id or not name:
+                    raise CleanupError(f"목록 {reader.line_num}번째 줄에 빈 값이 있습니다")
+                targets.setdefault(room_id, set()).add(name)
+    except (OSError, UnicodeError) as exc:
+        raise CleanupError(f"목록을 읽지 못했습니다: {path} ({exc})") from exc
+    return targets
 
 
 def trash_body(batch: list[Candidate]) -> dict:
@@ -101,31 +131,46 @@ async def _server_items(page, kind: str, room_id: str, pause_ms: int) -> dict[st
     return {i["id"]: i for i in res["items"]}
 
 
-async def trash_candidates(page, plan: Plan, log=print, pause: float = 1.0) -> list[Candidate]:
-    """서버의 현재 항목과 대조해 모두 일치할 때만 휴지통으로 옮기고, 옮긴 뒤 서버 목록에서 사라졌는지 확인한다."""
+async def trash_candidates(page, plan: Plan, log=print, pause: float = 1.0, skip_mismatch: bool = False,
+                           on_done=None) -> list[Candidate]:
+    """서버의 현재 항목과 대조해 일치하는 것만 휴지통으로 옮기고, 옮긴 뒤 서버 목록에서 사라졌는지 확인한다.
+
+    서버와 다른 항목이 있으면 아무것도 옮기지 않고 멈추며, skip_mismatch면 그 항목만 빼고 옮긴다.
+    on_done은 서버 목록에서 사라진 것을 확인한 항목을 받는다(중간에 실패해 멈출 때도 그때까지의 항목으로 부른다)."""
     by_kind: dict[str, dict[str, dict]] = {}
     for kind in {c.kind for c in plan.candidates}:
         by_kind[kind] = await _server_items(page, kind, plan.room_id, 300)
+    matched: list[Candidate] = []
     for c in plan.candidates:
         server = by_kind[c.kind].get(c.id)
-        if server is None or int(server["size"] or -1) != c.size:
+        if server is not None and int(server["size"] or -1) == c.size:
+            matched.append(c)
+        elif skip_mismatch:
+            log(f"  서버에 없거나 크기가 달라 건너뜀: {c.name}")
+        else:
             raise CleanupError(f"서버의 항목과 달라 아무것도 삭제하지 않고 멈춥니다: {c.name}")
     done: list[Candidate] = []
-    for start in range(0, len(plan.candidates), BATCH):
-        batch = plan.candidates[start:start + BATCH]
-        res = await page.evaluate(JS_TRASH, [TRASH_URL, trash_body(batch)])
-        if res["status"] in (401, 403):
-            raise AuthError("톡클라우드 로그인이 풀렸습니다. 결과를 확인한 뒤 다시 실행하세요")
-        if not 200 <= res["status"] < 300:
-            raise CleanupError(f"휴지통 이동 실패(HTTP {res['status']}). 재시도하지 않고 멈춥니다. 서버 목록으로 결과를 확인하세요")
-        done += batch
-        log(f"  휴지통으로 이동 {len(done)}/{len(plan.candidates)}")
-        await asyncio.sleep(pause)
-    for kind in by_kind:
-        remaining = await _server_items(page, kind, plan.room_id, 300)
-        left = [c.name for c in done if c.kind == kind and c.id in remaining]
-        if left:
-            raise CleanupError(f"요청은 받아들여졌지만 서버 목록에 남아 있습니다: {', '.join(left[:5])}")
+    left: list[str] = []
+    try:
+        for start in range(0, len(matched), BATCH):
+            batch = matched[start:start + BATCH]
+            res = await page.evaluate(JS_TRASH, [TRASH_URL, trash_body(batch)])
+            if res["status"] in (401, 403):
+                raise AuthError("톡클라우드 로그인이 풀렸습니다. 결과를 확인한 뒤 다시 실행하세요")
+            if not 200 <= res["status"] < 300:
+                raise CleanupError(f"휴지통 이동 실패(HTTP {res['status']}). 재시도하지 않고 멈춥니다. 서버 목록으로 결과를 확인하세요")
+            done += batch
+            log(f"  휴지통으로 이동 {len(done)}/{len(matched)}")
+            await asyncio.sleep(pause)
+    finally:
+        if done:
+            remaining = {kind: await _server_items(page, kind, plan.room_id, 300) for kind in {c.kind for c in done}}
+            left = [c.name for c in done if c.id in remaining[c.kind]]
+            done = [c for c in done if c.id not in remaining[c.kind]]
+            if on_done:
+                on_done(done)
+    if left:
+        raise CleanupError(f"요청은 받아들여졌지만 서버 목록에 남아 있습니다: {', '.join(left[:5])}")
     return done
 
 
@@ -156,7 +201,49 @@ async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, k
     if approve != plan.token:
         raise CleanupError("승인 토큰이 현재 후보와 맞지 않습니다. dry-run을 다시 실행해 토큰을 확인하세요")
     async with open_session(profile, headed, log) as (_, page):
-        done = await trash_candidates(page, plan, log)
-    mark_trashed(directory, done)
+        done = await trash_candidates(page, plan, log, on_done=lambda d: mark_trashed(directory, d))
     log(f"휴지통으로 이동 완료: {len(done)}개. 로컬 파일은 그대로 있습니다")
     return plan
+
+
+async def run_cleanup_list(profile: Path, root: Path, list_path: Path, policy: Policy, kinds: tuple[str, ...], limit: int,
+                           approve: str | None, headed: bool = False, log=print) -> list[Plan]:
+    """목록 CSV의 항목만 방마다 옮긴다. 승인 토큰 하나가 모든 방의 후보를 덮고, 서버와 다른 항목은 건너뛴다."""
+    targets = read_list(list_path)
+    outside = sorted(set(targets) - set(policy.cleanup_allow))
+    if outside:
+        raise CleanupError(f"설정의 [cleanup] allow에 없는 방이 목록에 있습니다({len(outside)}개): {', '.join(outside[:5])}")
+    directories = {room_id: find_room_dir(root, room_id) for room_id in sorted(targets)}
+    log(f"목록의 방 {len(targets)}개, 파일 {sum(map(len, targets.values()))}개의 로컬 파일을 확인합니다")
+    plans: list[Plan] = []
+    count = 0
+    for room_id, directory in directories.items():
+        plan = build_plan(directory, room_id, kinds, names=targets[room_id])
+        if limit:
+            plan.candidates = plan.candidates[:limit - count]
+        count += len(plan.candidates)
+        plans.append(plan)
+    token = hashlib.sha256("|".join(p.token for p in plans).encode()).hexdigest()[:12]
+    write_json(root / "cleanup_plan.json", {"token": token, "rooms": [
+        {"room": p.room_id, "candidates": [c.__dict__ for c in p.candidates], "skipped": p.skipped} for p in plans
+    ]})
+    size = sum(c.size for p in plans for c in p.candidates)
+    active = [p for p in plans if p.candidates]
+    log(f"삭제 후보 {count}개 ({size / 1e9:.2f} GB, 방 {len(active)}개), 후보에서 뺀 항목 {sum(len(p.skipped) for p in plans)}개")
+    if not count:
+        return plans
+    if approve is None:
+        log(f"승인 토큰: {token}  (계획: {root / 'cleanup_plan.json'}). 톡클라우드에는 접속하지 않았습니다")
+        return plans
+    if approve != token:
+        raise CleanupError("승인 토큰이 현재 후보와 맞지 않습니다. dry-run을 다시 실행해 토큰을 확인하세요")
+    moved = 0
+    async with open_session(profile, headed, log) as (_, page):
+        for number, plan in enumerate(active, 1):
+            directory = directories[plan.room_id]
+            log(f"방 {number}/{len(active)}: {directory.name} ({len(plan.candidates)}개)")
+            done = await trash_candidates(page, plan, log, skip_mismatch=True,
+                                          on_done=lambda d, directory=directory: mark_trashed(directory, d))
+            moved += len(done)
+    log(f"휴지통으로 이동 완료: {moved}개, 건너뜀 {count - moved}개. 로컬 파일은 그대로 있습니다")
+    return plans
