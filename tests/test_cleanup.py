@@ -1,11 +1,13 @@
 import asyncio
 import hashlib
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 import pytest
 
 from kakaotalk_archive import cleanup
-from kakaotalk_archive.cleanup import CleanupError, build_plan, run_cleanup, run_cleanup_list, trash_body, trash_candidates
+from kakaotalk_archive.cleanup import (CleanupError, build_plan, read_list, run_cleanup, run_cleanup_list, suggest, trash_body,
+                                       trash_candidates, write_list)
 from kakaotalk_archive.config import Policy
 from kakaotalk_archive.jsonio import read_json, write_json
 
@@ -151,3 +153,19 @@ def test_failure_midway_records_what_was_moved(tmp_path, monkeypatch, fake_serve
     with pytest.raises(CleanupError, match="HTTP 500"):
         asyncio.run(trash_candidates(FailsSecond({"a": 3, "b": 3}), plan, quiet, pause=0, on_done=moved.extend))
     assert [c.id for c in moved] == ["a"]
+
+
+def test_suggest_filters_and_writes_a_list_cleanup_can_read(tmp_path):
+    d = make_room(tmp_path, {"small": b"a", "big": b"bbbbb", "moved": b"cccccc", "gone": b"ddddddd", "new": b"eeeeeeee"})
+    index = read_json(d / "attachments.json")
+    index["files"]["moved"]["trashedAt"] = "2026-01-01T00:00:00+09:00"
+    (d / "files" / index["files"]["gone"]["name"]).unlink()
+    index["files"]["new"]["createdAt"] = "1900000000000"  # 2030년
+    write_json(d / "attachments.json", index)
+    items = suggest(tmp_path, ("FILE",), older_than=datetime(2000, 1, 1), min_bytes=2)
+    assert [s.name for s in items] == [index["files"]["big"]["name"]]
+    out = tmp_path / "list.csv"
+    write_list(out, items)
+    assert read_list(out) == {RID: {index["files"]["big"]["name"]}}
+    with pytest.raises(CleanupError, match="덮어쓰지"):
+        write_list(out, items)

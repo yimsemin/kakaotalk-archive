@@ -118,8 +118,8 @@ FEATURES: tuple[Feature, ...] = (
                 Option("room", "정리할 방", "room"),
                 Option("kind", "종류", "choice", default="all", choices=(Choice("all", "파일과 사진·동영상"), Choice("files", "파일만"), Choice("media", "사진·동영상만"))),
                 Option("limit", "후보 수 제한", "int", minimum=1))),
-    Feature("suggest", "cloud_trash", "정리 후보 제안", "방·기준별 정리 후보와 확보되는 용량을 보여 줍니다.", status=PLANNED, tags=(TAG_READONLY,),
-            planned_note="구현 예정", options=(Option("room", "방", "room"), Option("older_than", "이 날짜보다 오래된 것", "date"))),
+    Feature("suggest", "cloud_trash", "정리 후보 제안", "방·기준별 정리 후보와 용량을 보여 줍니다.", status=PLANNED, tags=(TAG_READONLY,),
+            planned_note="화면 연결 예정(지금은 명령줄 suggest로 사용).", options=(Option("room", "방", "room"), Option("older_than", "이 날짜보다 오래된 것", "date"))),
     Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 archive/verify.md에 씁니다. 기본 점검은 대화 내보내기·첨부 받기가 끝나면 자동으로 실행되며, 여기서는 직접 실행하거나 해시까지 정밀하게 점검합니다.", "verify", tags=(TAG_READONLY,), options=(
         Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 점검에는 없는 정밀 점검입니다. 더 꼼꼼하지만 오래 걸립니다."),)),
 )
