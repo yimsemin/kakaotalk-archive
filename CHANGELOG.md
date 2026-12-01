@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
 
 ### Added
 - 카카오톡 PC 대화 내보내기 순회(`run`)와 방별 폴더 저장: 증분 병합, 클라우드 ID 또는 PC ID(`pc-…`) 폴더, 이름이 같은 방의 대응 설정(`[match]`), 처리 보고서.
