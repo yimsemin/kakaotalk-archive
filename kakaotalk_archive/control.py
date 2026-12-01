@@ -63,11 +63,11 @@ class RunControl:
         self._data.update(fields)
         self._write()
 
-    def stage(self, name: str, label: str, **fields) -> None:
-        """단계(name)의 진행 수치를 기록한다. 단계마다 칸이 따로라 서로 덮어쓰지 않는다. label은 지금 단계의 표시 이름."""
+    def stage(self, name: str, **fields) -> None:
+        """지금 단계(name: walk/unread)와 그 단계의 진행 수치를 기록한다. 단계마다 칸이 따로라 서로 덮어쓰지 않는다."""
         if self.archive is None:
             return
-        self._data["phase"] = label
+        self._data["phase"] = name
         self._data.setdefault("phases", {}).setdefault(name, {}).update(fields)
         self._write()
 

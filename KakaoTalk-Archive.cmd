@@ -1,7 +1,7 @@
 @echo off
 rem Keep this file ASCII only. cmd mis-parses non-ASCII bytes and breaks lines.
 rem Korean text lives in scripts\*.txt and is shown with type.
-title KakaoTalk Archive
+title KakaoTalk Archive - close this window to stop
 cd /d "%~dp0"
 
 set "UVEXE="
@@ -20,7 +20,10 @@ exit /b 1
 
 :run
 "%UVEXE%" run python -m kakaotalk_archive dashboard
+set "CODE=%errorlevel%"
+title KakaoTalk Archive
 chcp 65001 > nul
 echo.
-type "scripts\dashboard-stopped.txt"
+rem Exit code 4: another window of this folder is already running the dashboard.
+if "%CODE%"=="4" (type "scripts\dashboard-already-running.txt") else (type "scripts\dashboard-stopped.txt")
 pause

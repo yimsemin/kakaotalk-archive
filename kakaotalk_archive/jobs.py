@@ -101,8 +101,8 @@ class JobRunner:
                 second = None
                 if not job["stopRequested"]:
                     self._emit("")
-                    self._emit("--- 이어서 기본 점검을 실행합니다 ---")
-                    job["graceful"] = False  # 점검은 바로 끝낼 수 있다
+                    self._emit("--- 이어서 기본 검증을 실행합니다 ---")
+                    job["graceful"] = False  # 검증은 바로 끝낼 수 있다
                     second = self._proc = subprocess.Popen(followup, **self._spawn_kwargs)
             if second is not None:
                 self._drain(second)  # 작업 결과(exitCode)는 본 작업의 것을 쓴다

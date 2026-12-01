@@ -1,12 +1,12 @@
 """웹 대시보드 서버. 이 프로세스(터미널 창)가 켜져 있는 동안만 동작하고, 창을 닫으면 함께 꺼진다.
 
+같은 프로젝트 폴더에서는 하나만 켜진다. 이미 켜져 있으면 새로 띄우지 않고 그 주소를 브라우저에서 연다.
 127.0.0.1에서만 받고, 화면이 보내는 요청에는 실행 때마다 새로 만드는 토큰이 있어야 한다(다른 웹페이지가 몰래 작업을 시키지 못하게).
 """
 from __future__ import annotations
 
 import json
 import os
-import re
 import secrets
 import subprocess
 import sys
@@ -21,9 +21,10 @@ from .config import ConfigError, load_policy, save_pinned_rows
 from .control import STOP_KEY
 from .features import FeatureError, build_argv, get_feature, public_view, setting_values
 from .jobs import JobBusy, JobRunner
-from .jsonio import read_json
+from .jsonio import read_json, write_text
 from .naming import is_local_id
 from .store import load_index
+from .verify import SUMMARY_FILE
 
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
@@ -31,7 +32,9 @@ MAX_BODY = 64 * 1024
 LOG_DIR = Path(__file__).resolve().parent.parent / "logs"  # 실행 로그 파일(프로젝트 폴더 안, git 제외)
 STATS_TTL = 60  # 집계는 방 수만큼 파일을 읽어 오래 걸리므로 이 시간(초)마다만 다시 한다
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".3gp", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}  # 미디어 중 이 확장자는 동영상, 나머지는 사진
-_VERIFY_LINE = re.compile(r"방 (\d+)개: 일치 (\d+), 의심 (\d+), 판정 불가 (\d+)")
+LOCK_FILE, URL_FILE = "dashboard.lock", "dashboard.url"  # LOG_DIR에 둔다. 켜져 있는 동안 잠금을 잡고 주소를 적는다
+EXIT_ALREADY_RUNNING = 4  # 실행 파일(KakaoTalk-Archive.cmd)이 이 종료 코드를 보고 마지막 안내를 고른다
+WINDOW_TITLE = "KakaoTalk Archive — 이 창을 닫으면 꺼집니다"
 
 
 def _mtime(path: Path) -> str | None:
@@ -39,12 +42,11 @@ def _mtime(path: Path) -> str | None:
 
 
 def _verify_counts(path: Path) -> dict | None:
-    """verify.md 머리의 방 수·일치·의심·판정 불가. 파일이 없거나 형식이 다르면 None."""
+    """마지막 검증의 방 수·일치·의심·판정 불가. 파일이 없거나 읽을 수 없으면 None."""
     try:
-        hit = _VERIFY_LINE.search(path.read_text(encoding="utf-8")[:600])
-    except OSError:
+        return read_json(path) or None
+    except (OSError, ValueError):
         return None
-    return dict(zip(("rooms", "ok", "suspect", "undecidable"), map(int, hit.groups()))) if hit else None
 
 
 def collect_status(archive: Path) -> dict:
@@ -55,7 +57,7 @@ def collect_status(archive: Path) -> dict:
             "lastRun": {"rangeStart": last.get("rangeStart"), "stopped": last.get("stopped", False), "failed": len(last.get("failed", [])) + last.get("unopened", 0)} if last else None,
             "pendingExports": len(list(inbox.glob("*.txt"))) if inbox.exists() else 0,
             "snapshotAt": _mtime(archive / "cloud_snapshot.json"), "syncAt": _mtime(archive / "sync_state.json"),
-            "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / "verify.md")}
+            "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / SUMMARY_FILE)}
 
 
 def collect_data_stats(archive: Path) -> dict:
@@ -254,11 +256,73 @@ def _bind(dash: Dashboard, port: int) -> ThreadingHTTPServer:
     raise SystemExit(f"사용할 수 있는 포트를 찾지 못했습니다({port}~{port + 19}). 다른 대시보드가 켜져 있는지 확인하세요.")
 
 
-def serve(archive: Path, config: Path, port: int = 8765, open_browser: bool = True) -> int:
+def _try_lock(path: Path):
+    """잠금 파일을 잡아 연 파일을 돌려준다. 다른 프로세스가 잡고 있으면 None. 프로세스가 끝나면(창을 닫아도) 운영체제가 푼다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _show_running(url_file: Path, open_browser: bool, wait: float = 5) -> int:
+    """이미 켜진 대시보드를 알리고 브라우저로 연다. 막 켜지는 중이면 주소가 적힐 때까지 잠깐 기다린다."""
+    deadline = time.time() + wait
+    while True:
+        try:
+            url = url_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            url = ""
+        if url or time.time() >= deadline:
+            break
+        time.sleep(0.2)
+    if url:
+        print(f"대시보드가 이미 켜져 있습니다. 새로 켜지 않고 브라우저에서 엽니다.\n 주소: {url}", flush=True)
+        if open_browser:
+            webbrowser.open(url)
+    else:
+        print("대시보드가 이미 켜져 있지만 주소를 확인하지 못했습니다. 먼저 연 창을 확인하세요.", flush=True)
+    return EXIT_ALREADY_RUNNING
+
+
+def _set_window_title(title: str) -> None:
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleTitleW(title)
+
+
+def serve(archive: Path, config: Path, port: int = 8765, open_browser: bool = True, state_dir: Path = LOG_DIR) -> int:
+    url_file = state_dir / URL_FILE
+    lock = _try_lock(state_dir / LOCK_FILE)
+    if lock is None:
+        return _show_running(url_file, open_browser)
+    with lock:
+        url_file.unlink(missing_ok=True)  # 지난번에 창을 닫아 남은 주소
+        try:
+            return _serve(archive, config, port, open_browser, url_file)
+        finally:
+            url_file.unlink(missing_ok=True)
+
+
+def _serve(archive: Path, config: Path, port: int, open_browser: bool, url_file: Path) -> int:
     dash = Dashboard(archive, config)
     server = _bind(dash, port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    write_text(url_file, url)
+    _set_window_title(WINDOW_TITLE)
     bar = "=" * 60
     print(f"{bar}\n KakaoTalk Archive가 켜졌습니다.\n 주소: {url}\n"
           f" 이 창이 켜져 있는 동안만 대시보드가 동작합니다.\n 끝내려면 이 창을 닫으세요. (또는 Ctrl+C)\n{bar}", flush=True)

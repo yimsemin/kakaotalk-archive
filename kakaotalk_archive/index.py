@@ -23,7 +23,7 @@ def build_index(root: Path) -> int:
     lines = [
         "# 방 목록",
         "",
-        f"생성: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M')} (순회·저장 때마다 새로 만든다). 마지막 메시지 날짜가 늦은 방이 위에 있다.",
+        f"생성: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M')} (내보낸 대화를 저장할 때마다 새로 만든다). 마지막 메시지 날짜가 늦은 방이 위에 있다.",
         "",
         "자료를 찾을 때는 이 표에서 방을 고른 뒤 해당 폴더의 `messages/YYYY-MM.txt`만 연다. 첨부는 폴더의 `files/`·`media/`에 있다.",
         "",

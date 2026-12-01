@@ -49,7 +49,7 @@ class RunOptions:
         scope = ("안읽은 방만" if self.only_unread else "전체" if self.full
                  else f"{self.since} 이후" if self.since else "지난번 이후")
         extra = ["안읽은 방도 읽기" if self.read_unread else "", f"최대 {self.limit}방" if self.limit else "",
-                 f"최대 {self.max_minutes:g}분" if self.max_minutes else "", "_inbox에만 저장" if self.inbox_only else ""]
+                 f"최대 {self.max_minutes:g}분" if self.max_minutes else "", "백업 갱신 안 함" if self.inbox_only else ""]
         return "설정: " + " · ".join([scope, *filter(None, extra)])
 
 
@@ -112,7 +112,7 @@ def _unread_outcome(unread) -> tuple[str, str]:
 
 def result_line(done: Exported) -> str:
     failures = sum(r.failures for r in done.runs)
-    detail = f" ({'; '.join(f'{n} {_fail_text(r)}' for n, r in (('순회', done.walk), ('안읽음', done.unread)) if r is not None and r.failures)})" if failures else ""
+    detail = f" ({'; '.join(f'{n} {_fail_text(r)}' for n, r in (('목록', done.walk), ('안읽음', done.unread)) if r is not None and r.failures)})" if failures else ""
     return f"결과: 내보낸 방 {sum(len(r.exported) for r in done.runs)}개 · 실패 {failures}건{detail}"
 
 
@@ -139,12 +139,12 @@ def _walk(opts: RunOptions, policy: Policy, inbox: Path, control: RunControl, st
 
     since = datetime.fromisoformat(opts.since) if opts.since else None
     started_at = datetime.now().replace(microsecond=0)
-    print("[목록 순회] 시작")
-    print("  " + ("목록 끝까지 처리합니다(전체 백업 또는 첫 순회)." if stop_before is None
+    print("[목록 내보내기] 시작")
+    print("  " + ("목록 끝까지 처리합니다(전체 백업 또는 첫 실행)." if stop_before is None
                   else f"마지막 메시지가 {stop_before:%Y-%m-%d %H:%M} 이전인 방이 연달아 나오면 멈춥니다."))
     walk = walk_and_export(inbox, opts.limit, max_seconds=opts.seconds, stop_rule=StopRule(stop_before, policy.pinned_rows), control=control)
-    print(f"목록 순회 {walk.rows}행 완료 (내보냄 {len(walk.exported)} · 안읽어서 건너뜀 {walk.skipped_unread}){_failed_clause(walk)}")
-    print(f"[목록 순회] 끝 ({_walk_outcome(walk)[1]})")
+    print(f"목록 내보내기: 방 {walk.rows}개 확인 완료 (내보냄 {len(walk.exported)} · 안읽어서 건너뜀 {walk.skipped_unread}){_failed_clause(walk)}")
+    print(f"[목록 내보내기] 끝 ({_walk_outcome(walk)[1]})")
     if record_pass(opts.archive, started_at, walk.finished or walk.stopped_by_rule, opts.full, since):
         print(f"기준 시각을 {started_at:%Y-%m-%d %H:%M}로 갱신했습니다.")
     else:
@@ -158,7 +158,7 @@ def _read_unread(opts: RunOptions, inbox: Path, control: RunControl, walk):
     from .ui import read_unread_and_export
 
     print("[안읽은 방 읽기] 시작")
-    print("  안읽음 탭을 위에서부터 하나씩 읽습니다" + (f"(순회에서 건너뛴 {walk.skipped_unread}개 + 그 사이 새로 온 방). " if walk else ". ")
+    print("  안읽음 탭을 위에서부터 하나씩 읽습니다" + (f"(목록에서 건너뛴 {walk.skipped_unread}개 + 그 사이 새로 온 방). " if walk else ". ")
           + "읽는 동안 새 대화가 오면 다시 처리하므로 개수는 달라질 수 있습니다.")
     unread = read_unread_and_export(inbox, max_seconds=opts.seconds, control=control)
     print(f"안읽은 방 읽기 {unread.rounds}번 시도 완료 (내보냄 {len(unread.exported)}){_failed_clause(unread)}")
@@ -224,7 +224,7 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
         if opts.inbox_only:
             print(f"[저장] 건너뜀 (백업은 갱신하지 않음) — 내보낸 파일은 {opts.archive / '_inbox'}에 있고, 다음 run(또는 process)에서 저장됩니다.")
         else:
-            control.update("저장 처리")
+            control.update("save")
             saved = save_inbox(opts.archive, opts.cloud, policy)
         _record_run_end(opts, control, saved, done)
         walk = done.walk

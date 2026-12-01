@@ -219,9 +219,9 @@ def test_log_has_start_end_versions_phases_and_a_clear_normal_ending(run, capsys
     out = capsys.readouterr().out
     lines = out.splitlines()
     for expected in ("시작 (", "설정: 지난번 이후 · 안읽은 방도 읽기", "카카오톡 PC 버전: 26.10.0.5364",
-                     "[목록 순회] 시작", "목록 순회 28행 완료 (내보냄 21 · 안읽어서 건너뜀 7), 실패 1건(열기 1)", "[목록 순회] 끝 (정상 종료 — 기준 시각 이전의 방이 연달아 나옴)",
+                     "[목록 내보내기] 시작", "목록 내보내기: 방 28개 확인 완료 (내보냄 21 · 안읽어서 건너뜀 7), 실패 1건(열기 1)", "[목록 내보내기] 끝 (정상 종료 — 기준 시각 이전의 방이 연달아 나옴)",
                      "[안읽은 방 읽기] 시작", "안읽은 방 읽기 11번 시도 완료 (내보냄 7), 실패 4건(열기 4)", "[안읽은 방 읽기] 끝 (정상 종료 — 안읽음 탭이 비었음)",
-                     "[저장] 시작", "[저장] 끝 (정상 종료)", "결과: 내보낸 방 28개 · 실패 5건 (순회 열지 못함 1; 안읽음 열지 못함 4)", "종료 (소요 "):
+                     "[저장] 시작", "[저장] 끝 (정상 종료)", "결과: 내보낸 방 28개 · 실패 5건 (목록 열지 못함 1; 안읽음 열지 못함 4)", "종료 (소요 "):
         assert any(line.startswith(expected) for line in lines), expected  # 단계의 시작·끝 줄은 짧게, 숫자 세부는 그 앞의 별도 줄에 둔다
     assert "멈춘 이유" not in out and "건너뛰었습니다" not in out
     outcome = progress(archive)["outcome"]

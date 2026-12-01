@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(순회+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
 from __future__ import annotations
 
 import argparse
@@ -48,12 +48,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--archive", type=Path, default=Path("archive"), help="백업 폴더 (기본 archive)")
     ap.add_argument("--config", type=Path, default=Path("config.local.toml"))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    run = sub.add_parser("run", help="목록을 순회해 내보낸 뒤 저장한다")
+    run = sub.add_parser("run", help="목록의 방을 차례로 열어 내보낸 뒤 저장한다")
     run.add_argument("--cloud", type=Path, help=CLOUD_HELP)
-    run.add_argument("--limit", type=int, help="처리할 최대 행 수(시험용)")
+    run.add_argument("--limit", type=int, help="처리할 최대 방 수(시험용)")
     run.add_argument("--full", action="store_true", help="전체 백업: 지난 기준 시각과 상관없이 목록 끝까지 모든 방을 처리한다")
     run.add_argument("--since", help="이 날짜(YYYY-MM-DD)까지만 내려간다. 마지막 메시지가 그보다 오래된 방이 연달아 나오면 멈춘다")
-    run.add_argument("--read-unread", action="store_true", help="일반 순회 뒤, 안읽음 탭을 위에서부터 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
+    run.add_argument("--read-unread", action="store_true", help="목록을 처리한 뒤, 안읽음 탭을 위에서부터 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--inbox-only", action="store_true", help="내보내기만 하고 백업은 갱신하지 않는다(내보낸 파일은 <archive>/_inbox에 남고, 다음 run·process 때 저장된다)")
@@ -67,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     dl.add_argument("--room", action="append", help="이 방 ID만 받는다(여러 번 지정 가능)")
     dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
-    dl.add_argument("--full", action="store_true", help="전체 점검: 방이 바뀌지 않았어도 모든 항목을 조회해 빠진 것·크기가 다른 것을 받는다")
+    dl.add_argument("--full", action="store_true", help="전체 확인: 방이 바뀌지 않았어도 모든 항목을 조회해 빠진 것·크기가 다른 것을 받는다")
     dl.add_argument("--dry-run", action="store_true", help="받지 않고 개수·용량만 센다")
     dl.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
     dl.add_argument("--delay", type=float, default=0.5, help="작업자마다 요청 전 기본 대기(초, 기본 0.5. 실제는 0.5~1.5배로 흔들림, 429를 만나면 늘어남)")
@@ -113,12 +113,13 @@ def _snapshot(args) -> int:
 
 
 def _verify(args) -> int:
-    from .jsonio import write_text
-    from .verify import markdown, verify_archive
+    from .jsonio import write_json, write_text
+    from .verify import SUMMARY_FILE, markdown, summary, summary_line, verify_archive
 
     report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
     write_text(args.archive / "verify.md", report)
-    print(report.splitlines()[2].lstrip("- ") + f"\n자세한 내용: {args.archive / 'verify.md'}")  # 방별 내용은 파일에만 쓴다
+    write_json(args.archive / SUMMARY_FILE, summary(results))
+    print(summary_line(results) + f"\n자세한 내용: {args.archive / 'verify.md'}")  # 방별 내용은 파일에만 쓴다
     return EXIT_PROBLEM if any(r.status == "의심" for r in results) else EXIT_OK
 
 
@@ -128,7 +129,7 @@ def _download(args, policy: Policy) -> int:
     stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
                                      delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers, full=args.full))
     print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
-    print(f"방×종류: 변경 없음 {stats.rooms_unchanged}, 새 항목만 확인 {stats.rooms_quick}, 전체 점검 {stats.rooms_full}")
+    print(f"방×종류: 변경 없음 {stats.rooms_unchanged}, 새 항목만 확인 {stats.rooms_quick}, 전체 확인 {stats.rooms_full}")
     if stats.stopped:
         print("멈춤:", stats.stopped)
     for line in stats.failed[:30]:

@@ -15,7 +15,7 @@ GROUPS = (
     ("export", "대화 내보내기"),
     ("cloud_backup", "첨부파일 백업"),
     ("cloud_trash", "첨부파일 삭제"),
-    ("check", "점검하기"),
+    ("check", "검증하기"),
 )
 
 TAG_READONLY = "읽기 전용"
@@ -72,7 +72,7 @@ class Feature:
     notice: tuple[str, ...] = ()  # 실행 전에 읽고 확인해야 하는 안내. 있으면 확인 체크가 있어야 실행된다
     fixed_flags: tuple[str, ...] = ()
     options: tuple[Option, ...] = field(default_factory=tuple)
-    verify_after: bool = False  # 정상으로 끝나면 이어서 기본 점검(verify, 해시 제외)을 자동 실행하는가
+    verify_after: bool = False  # 정상으로 끝나면 이어서 기본 검증(verify, 해시 제외)을 자동 실행하는가
     graceful_stop: bool = False  # 멈추기가 "처리 중이던 방까지 마치고 저장"인가(아니면 바로 끝냄)
     needs_screen: bool = False  # 카카오톡 화면을 쓰는가(Windows 전용)
     planned_note: str = ""
@@ -83,7 +83,7 @@ def _headed() -> Option:
 
 
 FEATURES: tuple[Feature, ...] = (
-    Feature("backup", "export", "카카오톡 대화 내보내기", "카카오톡 PC 목록을 위에서부터 순회해 방별 폴더에 저장합니다.",
+    Feature("backup", "export", "카카오톡 대화 내보내기", "카카오톡 PC 목록의 방을 위에서부터 차례로 열어 방별 폴더에 저장합니다.",
             "run", tags=(TAG_SCREEN,), notice=NOTICE_SCREEN, fixed_flags=("--yes",), verify_after=True, graceful_stop=True, needs_screen=True,
             options=(
                 Option("scope", "무엇을 내보낼까요", "choice", default="latest", primary=True, choices=(
@@ -93,11 +93,11 @@ FEATURES: tuple[Feature, ...] = (
                 Option("since", "날짜", "date", "--since", "그 방의 대화는 처음부터 전부 저장합니다. 마지막 메시지가 이 날짜보다 오래된 방이 연달아 나오면 멈춥니다.",
                        primary=True, show_when=("scope", "since"), required=True, last_range=True, presets=(("1주일", 7), ("1개월", 30), ("3개월", 90), ("1년", 365))),
                 Option("read_unread", "안읽은 방도 읽어서 백업", "flag", "--read-unread", primary=True, warn="주의", default=True,
-                       help="읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 순회 뒤 안읽음 탭의 방을 모두 열고, 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
+                       help="읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 목록을 처리한 뒤 안읽음 탭의 방을 모두 열고, 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
                 Option("pinned_rows", "맨 위에 고정한 방 수", "int", help="목록 맨 위에 고정(핀)한 방의 수. 값은 설정 파일에 저장됩니다.", default=0, minimum=0, maximum=100, primary=True, setting="pinned_rows"),
-                Option("save_mode", "내보낸 대화 저장 방식", "choice", default="merge", choices=(
+                Option("save_mode", "내보낸 대화 저장 방식", "choice", default="merge", help="백업을 갱신하지 않으면 내보낸 파일은 백업 폴더의 _inbox에 남고, 다음 내보내기 때 함께 저장됩니다.", choices=(
                     Choice("merge", "기존 백업을 갱신하기 (기본값)"),
-                    Choice("inbox", "archive/_inbox에만 저장하고 백업은 갱신하지 않기", ("--inbox-only",)))),
+                    Choice("inbox", "내보낸 파일만 남기고 백업은 갱신하지 않기", ("--inbox-only",)))),
                 Option("limit", "처리할 최대 방 수", "int", "--limit", "비워 두면 제한 없이 처리합니다. 처음 써 볼 때는 3~5처럼 작게 시작해 동작을 확인하세요.", minimum=1, maximum=100000),
                 Option("max_minutes", "최대 실행 시간(분)", "float", "--max-minutes", "비워 두면 제한 없음", minimum=1, maximum=1440))),
     Feature("schedule", "export", "예약 실행", "정해진 시간에 자동으로 내보냅니다.", status=PLANNED,
@@ -110,7 +110,7 @@ FEATURES: tuple[Feature, ...] = (
             "download", tags=(TAG_CLOUD,), verify_after=True, options=(
                 _headed(),
                 Option("dry_run", "받지 않고 개수·용량만 세기", "flag", "--dry-run", "처음에는 켜서 받을 양을 확인하세요."),
-                Option("full", "전체 점검", "flag", "--full", "바뀌지 않은 방도 모두 조회합니다. 오래 걸립니다."),
+                Option("full", "전체 확인", "flag", "--full", "바뀌지 않은 방도 모두 조회합니다. 오래 걸립니다."),
                 Option("max_items", "이번에 받을 최대 항목 수", "int", "--max-items", "비워 두면 제한 없음", minimum=1, maximum=10_000_000),
                 Option("max_gb", "이번에 받을 최대 용량(GB)", "float", "--max-gb", "비워 두면 제한 없음", minimum=0.1, maximum=100_000))),
     Feature("cleanup", "cloud_trash", "톡클라우드 휴지통 정리", "로컬에 검증된 첨부만 휴지통으로 옮깁니다. 후보를 확인하고 승인한 뒤에만 옮깁니다.",
@@ -120,8 +120,8 @@ FEATURES: tuple[Feature, ...] = (
                 Option("limit", "후보 수 제한", "int", minimum=1))),
     Feature("suggest", "cloud_trash", "정리 후보 제안", "방·기준별 정리 후보와 용량을 보여 줍니다.", status=PLANNED, tags=(TAG_READONLY,),
             planned_note="화면 연결 예정(지금은 명령줄 suggest로 사용).", options=(Option("room", "방", "room"), Option("older_than", "이 날짜보다 오래된 것", "date"))),
-    Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 archive/verify.md에 씁니다. 기본 점검은 대화 내보내기·첨부 받기가 끝나면 자동으로 실행되며, 여기서는 직접 실행하거나 해시까지 정밀하게 점검합니다.", "verify", tags=(TAG_READONLY,), options=(
-        Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 점검에는 없는 정밀 점검입니다. 더 꼼꼼하지만 오래 걸립니다."),)),
+    Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 백업 폴더의 verify.md에 씁니다. 기본 검증은 대화 내보내기·첨부 받기가 끝나면 자동으로 실행되며, 여기서는 직접 실행하거나 해시까지 정밀하게 검증합니다.", "verify", tags=(TAG_READONLY,), options=(
+        Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 검증에는 없는 정밀 검증입니다. 더 꼼꼼하지만 오래 걸립니다."),)),
 )
 
 _BY_ID = {f.id: f for f in FEATURES}

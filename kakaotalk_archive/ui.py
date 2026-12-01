@@ -453,7 +453,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
         result = WalkResult()
 
         def progress() -> None:
-            control.stage("walk", "순회", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread, failures=result.failures,
+            control.stage("walk", rows=result.rows, exported=len(result.exported), skippedUnread=result.skipped_unread, failures=result.failures,
                           unchanged=stop_rule.unchanged if stop_rule else 0, unchangedLimit=CONSECUTIVE, autoStop=bool(stop_rule and stop_rule.stop_before))
 
         progress()
@@ -470,7 +470,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     break
                 sel = _read_selection(main)
                 if sel.band is None:
-                    raise UiError(f"{result.rows}번째 행에서 선택 띠를 찾지 못함")
+                    raise UiError(f"목록 {result.rows}번째 방에서 선택 표시를 찾지 못함")
                 if sel.fp == previous_fp:
                     sel = _recheck_end(main, previous_fp)
                     if sel is None:
@@ -493,14 +493,14 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                             progress()  # 마지막 행도 진행 기록에 넣고 끝낸다
                             break
                     else:
-                        result.record_failure(title, note, f"목록 {result.rows}번째 행", log)
+                        result.record_failure(title, note, f"목록 {result.rows}번째 방", log)
                         if abort:  # 포커스를 잃은 채 키를 계속 누르지 않도록 멈춘다
                             result.aborted = abort
                             progress()
                             break
                 progress()
                 if result.rows % 25 == 0:
-                    log(f"  진행 중: {result.rows}행 확인 (내보냄 {len(result.exported)})")
+                    log(f"  진행 중: 방 {result.rows}개 확인 (내보냄 {len(result.exported)})")
                 keyboard.send_keys("{DOWN}")
                 time.sleep(0.25)
         finally:
@@ -519,7 +519,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
     with _kakaotalk_window(inbox, log) as main:
         ensure_all_tab(main)
         result = UnreadResult()
-        control.stage("unread", "안읽은 방 읽기", attempts=0, exported=0, failures=0)
+        control.stage("unread", attempts=0, exported=0, failures=0)
         _set_filter(main, "unread")
         streak, started = FailureStreak(), time.monotonic()
         try:
@@ -546,7 +546,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                     result.exported.append(target)
                 else:
                     result.record_failure(title, note, f"안읽음 {result.rounds}번째 시도", log)
-                control.stage("unread", "안읽은 방 읽기", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
+                control.stage("unread", attempts=result.rounds, exported=len(result.exported), failures=result.failures)
                 if abort:
                     result.aborted = abort
                     break
