@@ -94,7 +94,7 @@ class Stats:
     size_differs: int = 0  # 서버가 메타데이터 크기와 다른 파일을 줘서 표시하고 저장한 수
     rooms_unchanged: int = 0  # 방 정보(항목 수·용량)가 그대로라 목록을 다시 읽지 않은 방×종류
     rooms_quick: int = 0  # 최신순으로 새 항목만 확인한 방×종류
-    rooms_full: int = 0  # 전체 목록을 읽어 점검한 방×종류
+    rooms_full: int = 0  # 전체 목록을 읽어 확인한 방×종류
     failed: list[str] = field(default_factory=list)  # "<방 ID> <종류> <항목 ID>: 사유"
 
     def add(self, other: "Stats") -> None:
@@ -239,7 +239,7 @@ async def download_room(download, root: Path, room: CloudRoom, kind: str, items:
 
 def sync_decision(previous: dict | None, now: dict, full: bool) -> str:
     """방×종류를 어떻게 확인할지. skip: 항목 수·용량이 지난번과 같다 / quick: 달라져서 최신순으로 새 항목만 확인 /
-    full: 전체 점검 요청이거나 지난번 기록이 없어(첫 실행·중단) 전체 목록으로 점검."""
+    full: 전체 확인 요청이거나 지난번 기록이 없어(첫 실행·중단) 전체 목록으로 확인."""
     if full or previous is None:
         return "full"
     return "skip" if previous == now else "quick"

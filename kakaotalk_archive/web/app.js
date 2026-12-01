@@ -85,8 +85,8 @@ function statusGroups(s, d) {
       ...(s.lastRun && s.lastRun.failed ? [[`지난 실행에서 내보내지 못한 방 ${s.lastRun.failed}개 — ‘지난 실행 구간’으로 다시 실행`, true]] : []), ...(s.pendingExports ? [[`저장 대기 ${s.pendingExports}개`, true]] : [])]],
     ["cloud_backup", [[`방 목록 수집 ${ago(s.snapshotAt)}`], [`첨부 받기 ${ago(s.syncAt)}`]]],
     ["cloud_trash", [[`휴지통으로 옮김 ${d.computing ? "집계 중" : `${number(d.trashed)}개`}`]]],
-    ["check", [[`마지막 점검 ${ago(s.verifiedAt)}`], ...(v ? [[`일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}`, v.suspect > 0]] : []),
-      ...(s.verifiedAt && changedAt && changedAt > s.verifiedAt ? [["점검 뒤 백업이 바뀜 — 다시 점검", true]] : [])]],
+    ["check", [[`마지막 검증 ${ago(s.verifiedAt)}`], ...(v ? [[`일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}`, v.suspect > 0]] : []),
+      ...(s.verifiedAt && changedAt && changedAt > s.verifiedAt ? [["검증 뒤 백업이 바뀜 — 다시 검증", true]] : [])]],
   ];
 }
 
@@ -255,7 +255,7 @@ function confirmForce() {
 // 진행 수치는 단계마다 따로 기록된다(순회·안읽은 방 읽기). 단계별 한 줄과 전체 합계로 보인다.
 function phaseLines(p) {
   const w = (p.phases || {}).walk, u = (p.phases || {}).unread, lines = [];
-  if (w) lines.push(`목록 순회: ${w.rows ?? 0}행 · 내보냄 ${w.exported ?? 0} · 안읽어서 건너뜀 ${w.skippedUnread ?? 0} · 실패 ${w.failures ?? 0}`);
+  if (w) lines.push(`목록 내보내기: 방 ${w.rows ?? 0}개 확인 · 내보냄 ${w.exported ?? 0} · 안읽어서 건너뜀 ${w.skippedUnread ?? 0} · 실패 ${w.failures ?? 0}`);
   if (u) lines.push(`안읽은 방 읽기: ${u.attempts ?? 0}번 시도 · 내보냄 ${u.exported ?? 0} · 실패 ${u.failures ?? 0}`);
   return lines;
 }
@@ -268,9 +268,9 @@ function totalLine(p) {
 function progressText(p) {
   const lines = phaseLines(p).join("\n"), w = (p.phases || {}).walk || {};
   switch (p.phase) {
-    case "순회": return [lines, w.autoStop ? `바뀌지 않은 방이 연속 ${w.unchanged}/${w.unchangedLimit}개 — ${w.unchangedLimit}개가 되면 자동 종료` : "목록 끝까지 처리합니다."];
-    case "안읽은 방 읽기": return [lines, "안읽음 탭이 빌 때까지 반복합니다. 새 대화가 오면 개수가 늘 수 있습니다."];
-    case "저장 처리": return [lines, "방 폴더에 저장하는 중. 방이 많으면 몇 분 걸립니다."];
+    case "walk": return [lines, w.autoStop ? `바뀌지 않은 방이 연속 ${w.unchanged}/${w.unchangedLimit}개 — ${w.unchangedLimit}개가 되면 자동 종료` : "목록 끝까지 처리합니다."];
+    case "unread": return [lines, "안읽음 탭이 빌 때까지 반복합니다. 새 대화가 오면 개수가 늘 수 있습니다."];
+    case "save": return [lines, "방 폴더에 저장하는 중. 방이 많으면 몇 분 걸립니다."];
     default: return ["진행 중", "로그에서 상황을 볼 수 있습니다."];
   }
 }

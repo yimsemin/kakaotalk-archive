@@ -6,7 +6,8 @@ import time
 
 import pytest
 
-from kakaotalk_archive import features
+from kakaotalk_archive import dashboard, features
+from kakaotalk_archive.cli import main
 from kakaotalk_archive.control import PROGRESS_FILE, STOP_FILE, RunControl, request_stop
 from kakaotalk_archive.dashboard import Dashboard, _bind, collect_data_stats, collect_status
 from kakaotalk_archive.features import FeatureError, build_argv, get_feature
@@ -56,9 +57,9 @@ def test_control_stop_file_signal_progress_and_stale_signal(tmp_path):
     request_stop(tmp_path)  # 지난 실행이 남긴 신호
     control = RunControl(tmp_path, "run", poll_key=False)
     assert not control.should_stop()  # 시작할 때 지운다
-    control.stage("walk", "순회", rows=3)
-    control.stage("unread", "안읽은 방 읽기", attempts=1, exported=1)  # 단계마다 칸이 따로라 서로 덮어쓰지 않는다
-    control.stage("walk", "순회", exported=2)
+    control.stage("walk", rows=3)
+    control.stage("unread", attempts=1, exported=1)  # 단계마다 칸이 따로라 서로 덮어쓰지 않는다
+    control.stage("walk", exported=2)
     phases = json.loads((tmp_path / PROGRESS_FILE).read_text(encoding="utf-8"))["phases"]
     assert phases == {"walk": {"rows": 3, "exported": 2}, "unread": {"attempts": 1, "exported": 1}}
     request_stop(tmp_path)
@@ -110,13 +111,29 @@ def test_status_reads_the_archive(tmp_path):
     (tmp_path / "walk_state.json").write_text(json.dumps({"coveredThrough": "2026-11-15T14:46:59", "lastRun": {"rangeStart": "2026-11-01", "stopped": True, "failed": ["A"], "unopened": 1}}), encoding="utf-8")
     (tmp_path / "_inbox").mkdir()
     (tmp_path / "_inbox" / "00001.txt").write_text("x", encoding="utf-8")
-    (tmp_path / "verify.md").write_text("# 검증 보고서\n\n- 방 10개: 일치 6, 의심 3, 판정 불가 1\n", encoding="utf-8")
+    (tmp_path / "verify.json").write_text(json.dumps({"rooms": 10, "ok": 6, "suspect": 3, "undecidable": 1}), encoding="utf-8")
     status = collect_status(tmp_path)
     assert (status["pendingExports"], status["coveredThrough"]) == (1, "2026-11-15T14:46:59")
     assert status["lastRun"] == {"rangeStart": "2026-11-01", "stopped": True, "failed": 2}  # 이름을 아는 실패와 열지 못한 행을 합쳐 센다
     assert collect_status(tmp_path / "none")["lastRun"] is None
     assert status["verify"] == {"rooms": 10, "ok": 6, "suspect": 3, "undecidable": 1}
     assert status["snapshotAt"] is None and status["syncAt"] is None
+
+
+def test_status_shows_the_counts_written_by_the_verify_command(tmp_path):
+    write_room(tmp_path, "pc-1_나", {"id": "pc-1", "title": "나", "messageCount": 0})
+    main(["--archive", str(tmp_path), "verify"])
+    assert collect_status(tmp_path)["verify"] == {"rooms": 1, "ok": 0, "suspect": 0, "undecidable": 1}
+
+
+def test_a_second_dashboard_opens_the_running_one_instead_of_starting(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(dashboard.webbrowser, "open", opened.append)
+    monkeypatch.setattr(dashboard, "_bind", lambda *args: pytest.fail("두 번째 서버를 띄우면 안 된다"))
+    with dashboard._try_lock(tmp_path / dashboard.LOCK_FILE):  # 먼저 켜진 대시보드
+        (tmp_path / dashboard.URL_FILE).write_text("http://127.0.0.1:1234/\n", encoding="utf-8")
+        code = dashboard.serve(tmp_path / "archive", tmp_path / "config.toml", state_dir=tmp_path)
+    assert code == dashboard.EXIT_ALREADY_RUNNING and opened == ["http://127.0.0.1:1234/"]
 
 
 def write_room(root, name, manifest, messages=None, attachments=None):

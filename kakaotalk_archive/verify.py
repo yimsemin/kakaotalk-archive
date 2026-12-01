@@ -14,6 +14,7 @@ from .parser import clock_to_hm
 from .store import ATTACHMENTS_FILE, load_existing, load_index
 
 OK, SUSPECT, UNDECIDABLE = "일치", "의심", "판정 불가"
+SUMMARY_FILE = "verify.json"  # 대시보드가 읽는 건수(보고서 문장은 사람이 읽는다)
 _PHOTO = re.compile(r"^사진(?: (\d+)장)?$")
 MEDIA_SLACK = (0, -1, 1)  # 사진 줄의 시각과 클라우드 생성 시각이 이 분 수만큼 어긋나도 같은 사진으로 본다
 
@@ -158,10 +159,19 @@ def verify_archive(root: Path, rehash: bool = False) -> list[RoomResult]:
     return [verify_room(m.parent, rehash) for m in sorted(root.glob("*/manifest.json"))]
 
 
-def markdown(results: list[RoomResult], rehash: bool) -> str:
+def summary(results: list[RoomResult]) -> dict[str, int]:
     count = Counter(r.status for r in results)
+    return {"rooms": len(results), "ok": count[OK], "suspect": count[SUSPECT], "undecidable": count[UNDECIDABLE]}
+
+
+def summary_line(results: list[RoomResult]) -> str:
+    n = summary(results)
+    return f"방 {n['rooms']}개: 일치 {n['ok']}, 의심 {n['suspect']}, 판정 불가 {n['undecidable']}"
+
+
+def markdown(results: list[RoomResult], rehash: bool) -> str:
     out = [f"# 검증 보고서 ({datetime.now():%Y-%m-%d %H:%M})", "",
-           f"- 방 {len(results)}개: 일치 {count[OK]}, 의심 {count[SUSPECT]}, 판정 불가 {count[UNDECIDABLE]}",
+           f"- {summary_line(results)}",
            f"- 받은 파일 확인: 있음·크기 대조{'·SHA-256 재계산' if rehash else '(SHA-256 재계산은 --hash)'}",
            "- 확인하지 못한 것: 내보내기가 PC에 저장된 대화 전부인지(카카오톡 화면에서만 확인 가능), 사진·동영상 대조는 시각(분) 근사"]
     for status in (SUSPECT, UNDECIDABLE):
