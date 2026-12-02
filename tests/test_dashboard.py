@@ -95,17 +95,6 @@ def test_runner_streams_output_refuses_a_second_job_and_stops_a_plain_job(tmp_pa
     assert runner.snapshot()["forced"]
 
 
-def test_runner_graceful_stop_only_signals(tmp_path):
-    code = ("import sys,time,pathlib\np=pathlib.Path(sys.argv[1])\n"
-            "while not p.exists(): time.sleep(0.05)\nprint('정리하고 끝')")
-    runner = JobRunner(tmp_path)
-    runner.start("x", "순회", [sys.executable, "-c", code, str(tmp_path / STOP_FILE)], graceful=True)
-    runner.stop()
-    assert wait_for(lambda: runner.snapshot()["state"] == "done")
-    job = runner.snapshot()
-    assert job["exitCode"] == 0 and not job["forced"] and job["log"][-1].endswith(" 정리하고 끝")
-
-
 def test_status_reads_the_archive(tmp_path):
     assert collect_status(tmp_path / "none")["archiveExists"] is False
     (tmp_path / "walk_state.json").write_text(json.dumps({"coveredThrough": "2026-11-15T14:46:59", "lastRun": {"rangeStart": "2026-11-01", "stopped": True, "failed": ["A"], "unopened": 1}}), encoding="utf-8")
@@ -266,10 +255,13 @@ def test_followup_runs_after_a_normal_finish_but_not_after_failure_or_stop(tmp_p
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
     assert runner.snapshot()["exitCode"] == 2 and not any(line.endswith(" 점검") for line in runner.snapshot()["log"])
 
-    runner.start("x", "느림", py("import time; time.sleep(60)"), graceful=False, followup=py("print('점검')"))
+    code = ("import sys,time,pathlib\nstop=pathlib.Path(sys.argv[1])\n"
+            "while not stop.exists(): time.sleep(0.05)\nprint('정리하고 끝')")
+    runner.start("x", "멈춤", [*py(code), str(tmp_path / STOP_FILE)], graceful=True, followup=py("print('점검')"))
     runner.stop()
     assert wait_for(lambda: runner.snapshot()["state"] == "done")
-    assert not any(line.endswith(" 점검") for line in runner.snapshot()["log"])
+    job = runner.snapshot()
+    assert job["exitCode"] == 0 and not job["forced"] and job["log"][-1].endswith(" 정리하고 끝")
 
 
 def test_job_log_is_also_saved_to_a_file_and_old_files_are_pruned(tmp_path, monkeypatch):
