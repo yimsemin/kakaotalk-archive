@@ -15,7 +15,7 @@ from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED, RunOptions, run_backup,
 NOTICE = """\
 실행 전 확인
 - 이 도구는 방을 하나씩 열어 대화를 내보냅니다. 연 방은 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다.
-- 안읽음 방은 열지 않고 건너뜁니다(끝에 개수를 보고합니다).
+- 기본 실행에서는 안읽음 방을 건너뛰고 끝에 개수를 보고합니다.
 - 지난번에 확인한 시각 이후에 바뀐 방만 처리하고, 그 이전 방이 연달아 나오면 멈춥니다(--full은 끝까지, --since는 그 날짜까지).
 - 카카오톡 PC가 로그인되어 '채팅' 탭의 '전체'가 보이는 상태여야 합니다.
 - 열려 있는 대화방 창은 모두 닫아 두세요. 열려 있는 방은 작업 중 자동으로 닫히며 입력 중이던 내용이 사라질 수 있습니다.
@@ -32,6 +32,7 @@ NOTICE_UNREAD = """\
 """
 
 CLOUD_HELP = "톡클라우드 스냅샷 JSON (기본 <archive>/cloud_snapshot.json)"
+HEADED_HELP = "Chrome 창을 엽니다. 창이 열리면 로그인하세요"
 KINDS = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}  # --kind 값 → 톡클라우드 종류
 SUGGEST_ROOMS = 30  # suggest가 화면에 보여 주는 방 수
 
@@ -62,14 +63,14 @@ def _build_parser() -> argparse.ArgumentParser:
     snap.add_argument("--out", type=Path, help="저장 위치 (기본 <archive>/cloud_snapshot.json)")
     snap.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     snap.add_argument("--limit", type=int, help="파일명을 모을 최대 방 수(시험용)")
-    snap.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
+    snap.add_argument("--headed", action="store_true", help=HEADED_HELP)
     dl = sub.add_parser("download", help="톡클라우드의 첨부 파일·사진·동영상을 방 폴더로 받는다(읽기 전용)")
     dl.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     dl.add_argument("--room", action="append", help="이 방 ID만 받는다(여러 번 지정 가능)")
     dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
     dl.add_argument("--full", action="store_true", help="전체 확인: 방이 바뀌지 않았어도 모든 항목을 조회해 빠진 것·크기가 다른 것을 받는다")
     dl.add_argument("--dry-run", action="store_true", help="받지 않고 개수·용량만 센다")
-    dl.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
+    dl.add_argument("--headed", action="store_true", help=HEADED_HELP)
     dl.add_argument("--delay", type=float, default=0.5, help="작업자마다 요청 전 기본 대기(초, 기본 0.5. 실제는 0.5~1.5배로 흔들림, 429를 만나면 늘어남)")
     dl.add_argument("--workers", type=int, default=5, choices=range(1, 6), help="동시에 받는 항목 수(기본 5, 최대 5)")
     dl.add_argument("--max-items", type=int, default=0, help="이번 실행에서 받을 최대 항목 수(0=제한 없음)")
@@ -90,7 +91,7 @@ def _build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--limit", type=int, default=0, help="후보를 오래된 순으로 이 개수까지만(시험용, 0=제한 없음)")
     clean.add_argument("--approve", metavar="토큰", help="dry-run이 보여 준 승인 토큰. 있어야만 실제로 휴지통으로 옮긴다")
     clean.add_argument("--profile", type=Path, default=Path(".browser-profile"))
-    clean.add_argument("--headed", action="store_true", help="Chrome 창을 띄운다(처음 로그인할 때)")
+    clean.add_argument("--headed", action="store_true", help=HEADED_HELP)
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
     dash = sub.add_parser("dashboard", help="웹 대시보드를 연다(이 창이 켜져 있는 동안만 동작하고, 창을 닫으면 꺼진다)")
@@ -114,13 +115,13 @@ def _snapshot(args) -> int:
 
 def _verify(args) -> int:
     from .jsonio import write_json, write_text
-    from .verify import SUMMARY_FILE, markdown, summary, summary_line, verify_archive
+    from .verify import SUMMARY_FILE, SUSPECT, markdown, summary, summary_line, verify_archive
 
     report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
     write_text(args.archive / "verify.md", report)
     write_json(args.archive / SUMMARY_FILE, summary(results))
     print(summary_line(results) + f"\n자세한 내용: {args.archive / 'verify.md'}")  # 방별 내용은 파일에만 쓴다
-    return EXIT_PROBLEM if any(r.status == "의심" for r in results) else EXIT_OK
+    return EXIT_PROBLEM if any(r.status == SUSPECT for r in results) else EXIT_OK
 
 
 def _download(args, policy: Policy) -> int:
