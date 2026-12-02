@@ -97,7 +97,7 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
     # 받은 파일 자체: 있는지, 크기·해시가 기록과 같은지, 서버가 목록과 다른 크기를 준 항목
     for kind, records in stored.items():
         gone, bad_size, bad_hash, server_diff = [], [], [], []
-        for item_id, rec in records.items():
+        for rec in records.values():
             path = directory / kind / rec["name"]
             if not path.is_file():
                 gone.append(rec["name"])
@@ -128,19 +128,24 @@ def verify_room(directory: Path, rehash: bool = False) -> RoomResult:
     in_span = (lambda when: span[0] <= when.date().isoformat() <= span[1]) if span else (lambda when: False)
 
     # 파일: 내보내기의 '파일: 이름'과 받은 파일의 원래 이름
-    have_names = {original_part(rec["name"]) for rec in stored["files"].values()}
     wanted = {"".join(split_original(n)): n for n in want_files}
+    have_names = set()
+    inside, outside = [], 0
+    for rec in stored["files"].values():
+        name = original_part(rec["name"])
+        have_names.add(name)
+        if name not in wanted:
+            if in_span(datetime.fromtimestamp(int(rec["createdAt"]) / 1000)):
+                inside.append(rec["name"])
+            else:
+                outside += 1
     only_export = [orig for key, orig in wanted.items() if key not in have_names]
-    only_cloud = [rec for rec in stored["files"].values()
-                  if original_part(rec["name"]) not in wanted]
     if only_export:
         result.suspect(f"내보내기에만 있고 클라우드에서 받지 못한 파일 {len(only_export)}개: {_sample(only_export)} (톡클라우드에 백업한 뒤 다시 받아도 남으면 보관 기간 만료로 복구할 수 없다)")
-    outside = [r for r in only_cloud if not in_span(datetime.fromtimestamp(int(r["createdAt"]) / 1000))]
-    inside = [r["name"] for r in only_cloud if r not in outside]
     if inside:
         result.suspect(f"클라우드에만 있고 내보내기(기간 안)에 없는 파일 {len(inside)}개: {_sample(inside)}")
     if outside:
-        result.notes.append(f"클라우드에만 있는 파일 {len(outside)}개는 내보내기 기간({span[0] if span else '-'}~{span[1] if span else '-'}) 밖이라 참고만 함")
+        result.notes.append(f"클라우드에만 있는 파일 {outside}개는 내보내기 기간({span[0] if span else '-'}~{span[1] if span else '-'}) 밖이라 참고만 함")
 
     # 사진·동영상: 줄에 파일명이 없어 시각(분)으로 맞춘다
     have_media = Counter(datetime.fromtimestamp(int(rec["createdAt"]) / 1000).replace(second=0, microsecond=0) for rec in stored["media"].values())

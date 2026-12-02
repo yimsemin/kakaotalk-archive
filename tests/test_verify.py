@@ -44,7 +44,7 @@ def test_missing_file_and_photo_are_suspect(tmp_path):
     r = verify_room(d)
     assert r.status == SUSPECT
     text = "\n".join(r.suspects)
-    assert "계획서.pdf" in text and "사진·동영상 1개" in text  # 내보내기에만 있는 파일, 사진 2장 중 1장 없음
+    assert "계획서.pdf" in text and "다른.pdf" in text and "사진·동영상 1개" in text
 
 
 def test_photo_time_tolerates_one_minute(tmp_path):
