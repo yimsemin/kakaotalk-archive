@@ -6,7 +6,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-      time: "09:00"
+      time: "07:00"
       timezone: Asia/Seoul
     open-pull-requests-limit: 5
     commit-message:
@@ -20,7 +20,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-      time: "09:00"
+      time: "07:00"
       timezone: Asia/Seoul
     open-pull-requests-limit: 5
     commit-message:
