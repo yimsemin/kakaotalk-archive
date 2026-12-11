@@ -243,8 +243,10 @@ def test_room_with_failed_downloads_is_not_marked_checked_and_is_retried(tmp_pat
     async def lists(page):
         return {"FILE": {"items": [chat]}, "MEDIA": {"items": []}}
 
+    listed = [item(1)]
+
     async def items(page, kind, chat, pause_ms, direction="ASC", known=None):
-        return {"status": 200, "items": [item(1)]}
+        return {"status": 200, "items": listed}
 
     server = {"status": 404}
 
@@ -256,10 +258,25 @@ def test_room_with_failed_downloads_is_not_marked_checked_and_is_retried(tmp_pat
 
     for name, fake in (("open_session", session), ("fetch_chat_lists", lists), ("list_items", items), ("_stream", stream)):
         monkeypatch.setattr(dl, name, fake)
-    run = lambda: asyncio.run(dl.run_download(None, tmp_path, None, Policy(), None, False, False, log=quiet, delay=0))  # noqa: E731
+    events = []
+
+    def run(dry_run=False, **options):
+        events.clear()
+        return asyncio.run(dl.run_download(None, tmp_path, None, Policy(), None, dry_run, False, log=quiet, delay=0,
+                                           progress=lambda phase, download: events.append(download), **options))
 
     assert len(run().failed) == 1 and not (tmp_path / "sync_state.json").exists()  # 실패한 방은 '확인함'으로 기록하지 않는다
+    assert (events[0]["total"], events[-1]["total"], events[-1]["checked"], events[-1]["failed"]) == (None, 1, 1, 1)
+    assert run(dry_run=True).downloaded == 1
+    assert events[-1]["dryRun"] and events[-1]["checked"] == 1
+    assert not (tmp_path / "sync_state.json").exists()
     server["status"] = 200
     second = run()
     assert (second.downloaded, second.failed) == (1, [])
+    assert (events[-1]["checked"], events[-1]["downloaded"], events[-1]["bytes"]) == (1, 1, 3)
     assert run().rooms_unchanged == 1  # 끝까지 잘 받은 뒤에는 바뀌지 않은 방을 다시 조회하지 않는다
+    assert (events[-1]["checked"], events[-1]["downloaded"]) == (1, 0)
+    listed.extend([item(2), item(3)])
+    assert run(full=True, max_items=1, workers=1).stopped
+    assert (events[-1]["checked"], events[-1]["downloaded"]) == (0, 1)
+    assert events[-1]["stopReason"]

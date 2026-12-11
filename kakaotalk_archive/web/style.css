@@ -77,6 +77,13 @@ table.data thead th { color: var(--muted); font-weight: 400; }
 table.data tfoot th, table.data tfoot td { font-weight: 700; border-bottom: 0; }
 table.data .num { text-align: right; white-space: nowrap; }
 table.data .note { display: block; font-weight: 400; }
+table.room-data { table-layout: fixed; }
+.room-data caption { text-align: left; margin-bottom: var(--s2); }
+.room-data .num { width: 5.5em; }
+@media (max-width: 420px) {
+  .room-data.data .num { width: 4.4em; white-space: normal; }
+  .room-data.data th, .room-data.data td { padding-inline: var(--s1); }
+}
 .link { font: inherit; font-weight: 600; background: none; border: 0; padding: var(--s1) 0; color: var(--accent); cursor: pointer; }
 table.data td div + div { margin-top: var(--s1); }
 .alert { color: var(--warn-text); font-weight: 600; }
@@ -98,6 +105,7 @@ table.data td div + div { margin-top: var(--s1); }
 .feature { display: grid; gap: var(--s3); }
 .feature-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); }
 .feature-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
+.cleanup-review { display: grid; justify-items: start; gap: var(--s3); }
 .feature--planned { opacity: .6; }
 .error { color: var(--danger); }
 .panel-sub { font-size: 16px; color: var(--muted); }

@@ -98,8 +98,33 @@ function tasksTable(s, d) {
     h("td", {}, items.map(([text, alert]) => h("div", { class: alert ? "alert" : "", text })))))));
 }
 
-const STATUS_TABS = [["data", "백업된 데이터"], ["tasks", "작업별 상태"]];
+function roomsTable(data) {
+  if (data.computing) return h("p", { class: "muted", text: "방별 백업 현황을 불러오는 중입니다…" });
+  if (!data.roomDetails.length) return h("p", { class: "muted", text: "백업된 방이 없습니다." });
+  return h("table", { class: "data room-data" },
+    h("caption", { class: "muted", text: "백업 기록 기준 · 첨부에는 사진과 동영상이 포함됩니다." }),
+    h("thead", {}, h("tr", {}, ["방", "메시지", "첨부"].map((label, i) => h("th", { scope: "col", class: i ? "num" : "", text: label })))),
+    h("tbody", {}, data.roomDetails.map((room) => h("tr", {},
+      h("th", { scope: "row", title: room.folder }, room.title,
+        h("span", { class: "muted note", text: room.lastDate ? `마지막 대화 ${room.lastDate}` : room.messages === null ? "대화 백업 없음" : "" })),
+      h("td", { class: "num", text: room.messages === null ? "—" : `${number(room.messages)}건` }),
+      h("td", { class: "num", text: `${number(room.attachments)}개` })))));
+}
+
+const STATUS_TABS = [["data", "백업된 데이터"], ["rooms", "방별 백업"], ["tasks", "작업별 상태"]];
 let statusTab = "data", statusInput = null, lastStatus = "";
+function updateRoomOptions(select, rooms, placeholder) {
+  const selected = select.value;
+  const options = JSON.stringify(rooms.map(({ id, title }) => [id, title]));
+  if (options === select.dataset.rooms) return;
+  select.dataset.rooms = options;
+  const titleCounts = new Map();
+  for (const { title } of rooms) titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+  select.replaceChildren(h("option", { value: "", text: placeholder }),
+    ...rooms.map(({ id, title }) => h("option", { value: id, text: titleCounts.get(title) > 1 ? `${title} (${id})` : title, selected: id === selected })));
+  if (select.value !== selected) select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 function renderStatus(s, d) {
   if (s) statusInput = [s, d];
   if (!statusInput) return;
@@ -107,11 +132,18 @@ function renderStatus(s, d) {
   if (key === lastStatus) return; // 바뀐 것이 없으면 다시 그리지 않는다(누르고 있는 버튼이 풀리지 않게)
   lastStatus = key;
   const [status, data] = statusInput;
+  if (!data.computing) {
+    const rooms = data.roomDetails.filter((room) => room.attachments);
+    const allowed = rooms.filter(({ id }) => meta.cleanupRooms.includes(id));
+    updateRoomOptions($("suggest-room"), rooms, "모든 방");
+    updateRoomOptions($("cleanup-room"), allowed, allowed.length ? "방을 고르세요" : "허용된 방이 없습니다");
+  }
   const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "현황" }, STATUS_TABS.map(([id, title]) => h("button", {
     type: "button", class: "tab", role: "tab", "aria-selected": id === statusTab, text: title, onclick: () => { statusTab = id; renderStatus(); } })));
+  const panel = statusTab === "data" ? dataTable(data) : statusTab === "rooms" ? roomsTable(data) : tasksTable(status, data);
   $("status").replaceChildren(
-    ...(data.rooms === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
-    bar, h("div", { class: "card panel", role: "tabpanel" }, statusTab === "data" ? dataTable(data) : tasksTable(status, data)));
+    ...(statusTab === "data" && data.roomDetails?.length === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
+    bar, h("div", { class: "card panel", role: "tabpanel" }, panel));
 }
 
 // '지난 실행 구간' 빠른 선택: 지난 실행이 내려가려던 구간을 그대로 다시 실행한다(중간에 멈췄어도 처음 정한 구간).
@@ -139,7 +171,7 @@ function field(feature, o, planned) {
     control = h("div", { class: "choices", id, role: "radiogroup" }, o.choices.map((c, i) =>
       choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default, disabled: planned }), c.label)));
   } else if (o.kind === "choice" || o.kind === "room") {
-    const options = o.kind === "room" ? [{ value: "", label: "방을 고르세요" }] : o.choices;
+    const options = o.kind === "room" ? [{ value: "", label: feature.approve ? "방을 고르세요" : "모든 방" }] : o.choices;
     control = h("select", { id, disabled: planned }, options.map((c) => h("option", { value: c.value, text: c.label, selected: c.value === o.default })));
   } else if (o.kind === "date" || o.kind === "time") control = h("input", { type: o.kind, id, disabled: planned });
   else control = h("input", { type: "number", id, min: o.min, max: o.max, step: o.kind === "float" ? "any" : "1", inputmode: "decimal", value: o.default, disabled: planned });
@@ -162,8 +194,54 @@ function readValues(feature) {
   return values;
 }
 
+function suggestionsView(data) {
+  if (!data.count) return h("p", { text: "조건에 맞는 정리 후보가 없습니다." });
+  const download = h("button", { type: "button", class: "btn btn--ghost", text: "후보 목록 CSV 저장", onclick: () => {
+    const url = URL.createObjectURL(new Blob(["\uFEFF", data.csv], { type: "text/csv;charset=utf-8" }));
+    h("a", { href: url, download: "kakaotalk-cleanup-candidates.csv" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } });
+  return h("div", {}, h("p", { text: `방 ${number(data.rooms.length)}개 · 후보 ${number(data.count)}개 · ${size(data.bytes)}` }),
+    h("table", { class: "data room-data" },
+      h("thead", {}, h("tr", {}, ["방", "후보", "용량"].map((label, i) => h("th", { scope: "col", class: i ? "num" : "", text: label })))),
+      h("tbody", {}, data.rooms.map((room) => h("tr", {}, h("th", { scope: "row", title: room.id, text: room.title }),
+        h("td", { class: "num", text: `${number(room.count)}개` }), h("td", { class: "num", text: size(room.bytes) }))))),
+    h("div", { class: "feature-actions" }, download));
+}
+
+function cleanupView(feature, data, result, error) {
+  const { candidates, skipped, room, reviewId } = data;
+  const move = reviewId ? h("button", { type: "button", class: "btn btn--danger", "data-run": feature.id,
+    text: "휴지통 이동 승인", onclick: async () => {
+      if (!window.confirm(`‘${room}’의 후보 ${number(candidates.length)}개를 톡클라우드 휴지통으로 옮길까요?`)) return;
+      move.dataset.busy = "true";
+      move.disabled = true;
+      try {
+        render(await api(feature.approve, { reviewId, confirmed: true }));
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        result.replaceChildren();
+      }
+    } }) : null;
+  return h("div", { class: "cleanup-review" },
+    h("p", { text: candidates.length ? `${room} · 후보 ${number(candidates.length)}개 · ${size(candidates.reduce((sum, c) => sum + c.bytes, 0))}` : "검증을 통과한 후보가 없습니다." }),
+    candidates.length ? h("table", { class: "data room-data" },
+      h("thead", {}, h("tr", {}, h("th", { scope: "col", text: "백업 파일명" }), h("th", { scope: "col", class: "num", text: "용량" }))),
+      h("tbody", {}, candidates.map((c) => h("tr", {}, h("th", { scope: "row" }, c.name, h("span", { class: "muted note", text: c.kind })),
+        h("td", { class: "num", text: size(c.bytes) }))))) : null,
+    skipped.length ? h("details", {}, h("summary", { text: `후보에서 제외된 항목 ${number(skipped.length)}개` }),
+      h("ul", {}, skipped.map((text) => h("li", { text })))) : null,
+    move ? h("p", { class: "muted", text: "승인하면 Chrome이 열립니다. 필요하면 톡클라우드에 로그인하세요. 이 PC의 백업 파일은 그대로 남습니다." }) : null,
+    move);
+}
+
 function featureRow(f) {
   const planned = f.status !== "ready";
+  const preview = f.preview;
+  const result = preview ? h("div", { "aria-live": "polite" }) : null;
+  let previewRequest = 0;
   const fields = (list) => h("div", { class: "fields" }, list.map((o) => field(f, o, planned)));
   const primary = planned ? f.options : f.options.filter((o) => o.primary);
   const more = planned ? [] : f.options.filter((o) => !o.primary);
@@ -175,8 +253,30 @@ function featureRow(f) {
       controller.addEventListener("change", () => { target.hidden = controller.querySelector("input:checked").value !== o.showWhen.value; });
     }
   };
-  const run = h("button", { type: "button", class: "btn", "data-run": f.id, disabled: planned, text: planned ? "준비 중" : "실행", onclick: async () => {
+  const run = h("button", { type: "button", class: "btn", "data-run": f.id, disabled: planned, text: planned ? "준비 중" : preview ? "후보 찾기" : "실행", onclick: async () => {
     error.textContent = "";
+    if (preview) {
+      const request = ++previewRequest;
+      result.textContent = "정리 후보를 찾는 중입니다…";
+      run.dataset.busy = "true";
+      run.disabled = true;
+      try {
+        const data = await api(preview, readValues(f));
+        if (request === previewRequest) {
+          result.replaceChildren(f.approve ? cleanupView(f, data, result, error) : suggestionsView(data));
+          render();
+        }
+      } catch (e) {
+        if (request === previewRequest) {
+          result.replaceChildren();
+          error.textContent = e.message;
+        }
+      } finally {
+        delete run.dataset.busy;
+        run.disabled = !!job && job.state !== "done";
+      }
+      return;
+    }
     try {
       render(await api("/api/run", { feature: f.id, values: readValues(f), confirmed: confirm ? confirm.checked : true }));
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -189,7 +289,12 @@ function featureRow(f) {
     primary.length ? fields(primary) : null,
     more.length ? h("details", {}, h("summary", { text: "더 많은 설정" }), fields(more)) : null,
     confirm ? choice(confirm, "위 준비·주의사항을 읽었고 진행합니다") : null,
-    h("div", { class: "feature-actions" }, run, error));
+    h("div", { class: "feature-actions" }, run, error), result);
+  if (preview) article.addEventListener("change", () => {
+    previewRequest++;
+    error.textContent = "";
+    result.replaceChildren();
+  });
   wire(article);
   return article;
 }
@@ -275,7 +380,19 @@ function progressText(p) {
   }
 }
 
+function downloadProgress(p, done) {
+  const d = p.download;
+  if (d.total === null) return done ? ["", ""] : ["톡클라우드 목록을 불러오는 중입니다.", ""];
+  const targets = `방별 첨부 목록 ${number(d.checked)} / ${number(d.total)}개 확인`;
+  const stats = `${d.dryRun ? "받을 항목" : "받음"} ${number(d.downloaded)}개 (${size(d.bytes)}) · 실패 ${number(d.failed)}건`;
+  const room = d.room ? `${d.room} · ${d.kind === "FILE" ? "첨부 파일" : "사진·동영상"}` : "";
+  const detail = done ? d.stopReason : p.state === "finished" && !d.stopReason ? "기본 검증 중입니다." : d.stopReason || room;
+  return [`${targets}\n${stats}`, detail];
+}
+
 function resultText(job, p) {
+  if (job.forced && job.feature === "cleanup") return ["bad", "휴지통 이동을 중단했습니다. 톡클라우드 휴지통에서 이동된 항목을 확인하세요."];
+  if (job.forced && job.feature === "download") return ["bad", "첨부 받기를 중단했습니다. 다시 실행하면 이어서 받습니다."];
   if (job.forced) return ["bad", "강제로 종료했습니다. 카카오톡에 저장 창이 남아 있으면 직접 닫으세요."];
   if (p.outcome) return [p.outcome.kind === "aborted" ? "bad" : "ok", p.outcome.text]; // 종료 코드로 짐작하지 않고 작업이 알려 준 결과를 보인다
   if (job.stopRequested || p.stopped) return ["ok", "멈췄습니다. 그때까지 한 작업은 저장했습니다."];
@@ -300,13 +417,23 @@ function renderJob() {
   ui.elapsed.textContent = `경과 ${duration(job.elapsed)}`;
   ui.warning.hidden = done || !screen;
   ui.warning.textContent = `지금은 PC를 쓰지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요(멈춤 키 ${meta.stopKey} 제외).`;
-  const [stats, detail] = done ? ["", ""] : progressText(p);
-  const lines = phaseLines(p);
-  ui.stats.textContent = done ? (lines.length ? totalLine(p) : "") : stats;
+  const download = job.feature === "download" && p.download;
+  const lines = done ? phaseLines(p) : [];
+  const [stats, detail] = download ? downloadProgress(p, done)
+    : done ? [lines.length ? totalLine(p) : "", lines.join("\n")] : progressText(p);
+  ui.stats.textContent = stats;
   ui.stats.hidden = !ui.stats.textContent;
-  ui.detail.textContent = done ? lines.join("\n") : detail;
+  ui.detail.textContent = detail;
   ui.detail.hidden = !ui.detail.textContent;
-  ui.bar.hidden = done;
+  ui.bar.hidden = done || download?.total === 0;
+  ui.bar.setAttribute("aria-label", download ? "방별 첨부 확인 진행률" : "작업 진행률");
+  if (download?.total > 0 && p.state !== "finished") {
+    ui.bar.max = download.total;
+    ui.bar.value = download.checked;
+  } else {
+    ui.bar.removeAttribute("max");
+    ui.bar.removeAttribute("value");
+  }
   ui.guide.hidden = done;
   ui.guide.textContent = job.state === "stopping" ? "멈추는 중입니다. 몇 초~1분 걸릴 수 있습니다."
     : job.graceful ? `멈추려면 ${meta.stopKey} 키 또는 [멈추기]. 처리 중인 방까지 마치고 저장합니다.` : "[멈추기]를 누르면 바로 중단합니다.";
@@ -328,7 +455,7 @@ function render(data) {
   const liveGroup = running ? (meta.features.find((f) => f.id === job.feature) || {}).group : null;
   document.querySelectorAll("button[data-run]").forEach((b) => {
     const planned = meta.features.find((f) => f.id === b.dataset.run).status !== "ready";
-    b.disabled = planned || running;
+    b.disabled = planned || running || b.dataset.busy === "true";
     b.title = running && !planned ? "다른 작업이 실행 중입니다" : "";
   });
   for (const g of meta.groups) {

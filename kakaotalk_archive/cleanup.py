@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 from .clock import now_iso
 from .cloud import API, AuthError, CloudError, fetch_chat_lists, find_dicts, list_items, open_session
@@ -28,6 +30,8 @@ BATCH = 20  # 한 요청에 보내는 항목 수(서버 한도는 100)
 LIST_COLUMNS = ("방 ID", "백업 파일명")  # 목록 CSV에서 읽는 열
 SUGGEST_COLUMNS = (*LIST_COLUMNS, "대화방", "종류", "MB", "올린 날짜")  # 후보 목록 CSV의 열
 KIND_LABELS = {"FILE": "첨부", "MEDIA": "사진·동영상"}
+CLEANUP_KINDS = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}
+CANDIDATES_CHANGED = "승인 토큰이 현재 후보와 맞지 않습니다. 후보를 다시 확인하고 승인하세요"
 # 페이지 안에서 실행한다. 성공(2xx) 여부만 돌려준다.
 JS_TRASH = """async ([url, body]) => {
   const r = await fetch(url, {method: 'POST', credentials: 'include', redirect: 'error',
@@ -58,7 +62,8 @@ class Plan:
     @property
     def token(self) -> str:
         """같은 방·같은 후보 목록일 때만 같은 값이다. 후보가 바뀌면 이전 승인은 무효다."""
-        key = self.room_id + "|" + "|".join(sorted(f"{c.kind}:{c.id}:{c.sha256}" for c in self.candidates))
+        rows = sorted((c.kind, c.id, c.name, c.size, c.sha256) for c in self.candidates)
+        key = json.dumps([self.room_id, rows])
         return hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
@@ -161,14 +166,20 @@ def write_list(path: Path, items: list[Suggestion]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "x", encoding="utf-8-sig", newline="") as fh:  # BOM: 엑셀에서 한글이 깨지지 않게
-            writer = csv.writer(fh)
-            writer.writerow(SUGGEST_COLUMNS)
-            writer.writerows((s.room_id, s.name, s.room, KIND_LABELS[s.kind], f"{s.size / 1e6:.2f}", f"{s.created:%Y-%m-%d}")
-                             for s in items)
+            write_suggestions(fh, items)
     except FileExistsError as exc:
         raise CleanupError(f"이미 있는 파일이라 덮어쓰지 않습니다. 다른 이름을 지정하세요: {path}") from exc
     except OSError as exc:
         raise CleanupError(f"목록을 쓰지 못했습니다: {path} ({exc})") from exc
+
+
+def write_suggestions(output: TextIO, items: list[Suggestion]) -> None:
+    writer = csv.writer(output)
+    writer.writerow(SUGGEST_COLUMNS)
+    for item in items:
+        # 방 이름은 표시용이므로 스프레드시트에서 수식으로 읽지 않게 한다.
+        title = "'" + item.room if item.room.lstrip().startswith(("=", "+", "-", "@")) else item.room
+        writer.writerow((item.room_id, item.name, title, KIND_LABELS[item.kind], f"{item.size / 1e6:.2f}", f"{item.created:%Y-%m-%d}"))
 
 
 def read_list(path: Path) -> dict[str, set[str]]:
@@ -204,11 +215,12 @@ async def _server_items(page, kind: str, room_id: str, pause_ms: int) -> dict[st
 
 
 async def trash_candidates(page, plan: Plan, log=print, pause: float = 1.0, skip_mismatch: bool = False,
-                           on_done=None) -> list[Candidate]:
+                           on_done=None, before_move=None) -> list[Candidate]:
     """서버의 현재 항목과 대조해 일치하는 것만 휴지통으로 옮기고, 옮긴 뒤 서버 목록에서 사라졌는지 확인한다.
 
     서버와 다른 항목이 있으면 아무것도 옮기지 않고 멈추며, skip_mismatch면 그 항목만 빼고 옮긴다.
-    on_done은 서버 목록에서 사라진 것을 확인한 항목을 받는다(중간에 실패해 멈출 때도 그때까지의 항목으로 부른다)."""
+    on_done은 서버 목록에서 사라진 것을 확인한 항목을 받는다(중간에 실패해 멈출 때도 그때까지의 항목으로 부른다).
+    before_move는 서버 목록을 읽은 뒤 첫 이동 요청 전에 승인 범위를 다시 확인한다."""
     by_kind: dict[str, dict[str, dict]] = {}
     for kind in {c.kind for c in plan.candidates}:
         by_kind[kind] = await _server_items(page, kind, plan.room_id, 300)
@@ -223,6 +235,8 @@ async def trash_candidates(page, plan: Plan, log=print, pause: float = 1.0, skip
             raise CleanupError(f"서버의 항목과 달라 아무것도 삭제하지 않고 멈춥니다: {c.name}")
     done: list[Candidate] = []
     left: list[str] = []
+    if matched and before_move:
+        await before_move()
     try:
         for start in range(0, len(matched), BATCH):
             batch = matched[start:start + BATCH]
@@ -254,12 +268,18 @@ def mark_trashed(directory: Path, done: list[Candidate]) -> None:
     save_index(directory, index)
 
 
-async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, kinds: tuple[str, ...], limit: int,
-                      approve: str | None, headed: bool = False, log=print) -> Plan:
+def prepare_cleanup(root: Path, room_id: str, policy: Policy, kinds: tuple[str, ...], limit: int) -> tuple[Path, Plan]:
     if room_id not in policy.cleanup_allow:
         raise CleanupError(f"설정의 [cleanup] allow에 없는 방입니다: {room_id}")
     directory = find_room_dir(root, room_id)
-    plan = build_plan(directory, room_id, kinds, limit)
+    return directory, build_plan(directory, room_id, kinds, limit)
+
+
+async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, kinds: tuple[str, ...], limit: int,
+                      approve: str | None, headed: bool = False, log=print) -> Plan:
+    directory, plan = prepare_cleanup(root, room_id, policy, kinds, limit)
+    if approve is not None and approve != plan.token:
+        raise CleanupError(CANDIDATES_CHANGED)
     write_json(root / "cleanup_plan.json", {
         "room": room_id, "token": plan.token,
         "candidates": [c.__dict__ for c in plan.candidates], "skipped": plan.skipped,
@@ -270,10 +290,14 @@ async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, k
     if approve is None:
         log(f"승인 토큰: {plan.token}  (계획: {root / 'cleanup_plan.json'}). 톡클라우드에는 접속하지 않았습니다")
         return plan
-    if approve != plan.token:
-        raise CleanupError("승인 토큰이 현재 후보와 맞지 않습니다. dry-run을 다시 실행해 토큰을 확인하세요")
+
+    async def recheck() -> None:
+        current = await asyncio.to_thread(build_plan, directory, room_id, kinds, limit)
+        if approve != current.token:
+            raise CleanupError(CANDIDATES_CHANGED)
+
     async with open_session(profile, headed, log) as (_, page):
-        done = await trash_candidates(page, plan, log, on_done=lambda d: mark_trashed(directory, d))
+        done = await trash_candidates(page, plan, log, on_done=lambda d: mark_trashed(directory, d), before_move=recheck)
     log(f"휴지통으로 이동 완료: {len(done)}개. 로컬 파일은 그대로 있습니다")
     return plan
 

@@ -7,9 +7,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from .cleanup import CLEANUP_KINDS as KINDS
 from .cloud import CloudError
 from .config import ConfigError, Policy, load_policy
-from .control import STOP_KEY
+from .control import STOP_KEY, RunControl
 from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED, RunOptions, run_backup, save_inbox
 
 NOTICE = """\
@@ -33,7 +34,6 @@ NOTICE_UNREAD = """\
 
 CLOUD_HELP = "톡클라우드 스냅샷 JSON (기본 <archive>/cloud_snapshot.json)"
 HEADED_HELP = "Chrome 창을 엽니다. 창이 열리면 로그인하세요"
-KINDS = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}  # --kind 값 → 톡클라우드 종류
 SUGGEST_ROOMS = 30  # suggest가 화면에 보여 주는 방 수
 
 
@@ -75,6 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--workers", type=int, default=5, choices=range(1, 6), help="동시에 받는 항목 수(기본 5, 최대 5)")
     dl.add_argument("--max-items", type=int, default=0, help="이번 실행에서 받을 최대 항목 수(0=제한 없음)")
     dl.add_argument("--max-gb", type=float, default=0, help="이번 실행에서 받을 최대 용량(GB, 0=제한 없음)")
+    dl.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)
     ver = sub.add_parser("verify", help="백업을 검증해 일치/의심/판정 불가를 보고한다(읽기 전용)")
     ver.add_argument("--hash", action="store_true", help="받은 파일의 SHA-256을 다시 계산한다(오래 걸림)")
     sug = sub.add_parser("suggest", help="휴지통으로 옮길 후보를 방별 용량으로 보여 주고 목록 CSV를 만든다(톡클라우드에 접속하지 않음)")
@@ -127,15 +128,25 @@ def _verify(args) -> int:
 def _download(args, policy: Policy) -> int:
     from .download import run_download
 
-    stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
-                                     delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers, full=args.full))
+    control = RunControl(args.archive, "download", poll_key=False) if args.progress else None
+    try:
+        stats = asyncio.run(run_download(args.profile, args.archive, set(args.room or ()), policy, args.limit_rooms, args.dry_run, args.headed,
+                                         delay=args.delay, max_items=args.max_items, max_gb=args.max_gb, workers=args.workers,
+                                         full=args.full, progress=control.update if control else None))
+    except CloudError:
+        if control:
+            control.finish(EXIT_STOPPED)
+        raise
     print(f"{'받을 항목' if args.dry_run else '받음'} {stats.downloaded}개 ({stats.bytes / 1e6:.1f} MB), 이미 있어 건너뜀 {stats.skipped}, 목록 크기와 달라 표시함 {stats.size_differs}, 실패 {len(stats.failed)}")
     print(f"방×종류: 변경 없음 {stats.rooms_unchanged}, 새 항목만 확인 {stats.rooms_quick}, 전체 확인 {stats.rooms_full}")
     if stats.stopped:
         print("멈춤:", stats.stopped)
     for line in stats.failed[:30]:
         print("  실패:", line)
-    return EXIT_PROBLEM if stats.failed or stats.rate_limited else EXIT_OK
+    code = EXIT_PROBLEM if stats.failed or stats.rate_limited else EXIT_OK
+    if control:
+        control.finish(code)
+    return code
 
 
 def _suggest(args) -> int:
