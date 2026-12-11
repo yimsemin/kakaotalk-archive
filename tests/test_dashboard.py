@@ -25,7 +25,7 @@ def test_argv_comes_only_from_the_catalog():
     assert argv("backup", read_unread=False, scope="since", since="2026-01-01") == ["run", "--yes", "--since", "2026-01-01"]  # 날짜는 '기간 지정'을 골랐을 때만
     assert argv("backup", read_unread=False, save_mode="inbox") == ["run", "--yes", "--inbox-only"]
     assert argv("backup", read_unread=False, scope="latest", pinned_rows="2") == ["run", "--yes"]  # 고정한 방 수는 설정 파일 값이라 명령 인자에 넣지 않는다
-    assert argv("download", dry_run=True, max_gb="2") == ["download", "--headed", "--dry-run", "--max-gb", "2.0"]
+    assert argv("download", dry_run=True, max_gb="2") == ["download", "--progress", "--headed", "--dry-run", "--max-gb", "2.0"]
     assert argv("verify", hash=True) == ["verify", "--hash"]
 
 
@@ -47,9 +47,9 @@ def test_bad_requests_are_rejected(feature_id, values):
         argv(feature_id, **values)
 
 
-def test_only_ready_features_have_a_command_and_every_feature_has_a_tab():
+def test_ready_features_have_one_execution_path_and_every_feature_has_a_tab():
     for f in features.FEATURES:
-        assert bool(f.command) == (f.status == features.READY)
+        assert bool(f.command) + bool(f.preview) == (f.status == features.READY)
         assert f.group in {g[0] for g in features.GROUPS}
 
 
@@ -142,11 +142,17 @@ def test_data_stats_split_photos_videos_files_and_flag_pc_only_rooms(tmp_path):
                {"files": {"1": {"name": "x.pdf", "size": 100}, "2": {"name": "y.hwp", "size": 50, "trashedAt": 1}},
                 "media": {"3": {"name": "a.JPG", "size": 10}, "4": {"name": "b.mp4", "size": 1000}, "5": {"name": "c.gif", "size": 5}}})
     write_room(tmp_path, "pc-1_나", {"id": "pc-1", "messageCount": 2, "firstDate": "2019-05-05", "lastDate": "2022-01-01", "lastBackupAt": "2026-11-02T10:00:00+09:00"}, {"2022-01": "ab"})
+    attachment_only = tmp_path / "def_첨부만"
+    attachment_only.mkdir()
+    (attachment_only / "attachments.json").write_text('{"files": {"6": {"name": "z.pdf", "size": 30}}}', encoding="utf-8")
     stats = collect_data_stats(tmp_path)
     assert (stats["rooms"], stats["localRooms"], stats["messages"], stats["textBytes"]) == (2, 1, 5, len("가나다".encode()) + 2)
     assert (stats["firstDate"], stats["lastDate"], stats["lastBackupAt"]) == ("2019-05-05", "2022-01-01", "2026-11-02T10:00:00+09:00")
     assert stats["photo"] == {"count": 2, "bytes": 15} and stats["video"] == {"count": 1, "bytes": 1000}  # gif는 사진
-    assert stats["file"] == {"count": 2, "bytes": 150} and stats["trashed"] == 1
+    assert stats["file"] == {"count": 3, "bytes": 180} and stats["trashed"] == 1
+    assert [(room["title"], room["messages"], room["attachments"]) for room in stats["roomDetails"]] == [
+        ("나", 2, 0), ("방", 3, 5), ("첨부만", None, 1),
+    ]
 
 
 @pytest.fixture
@@ -193,11 +199,93 @@ def test_run_endpoint_enforces_confirmation_and_the_catalog(server):
     run = lambda body: call(port, "POST", "/api/run", body, token=dash.token)
     assert run({"feature": "backup", "values": {}})[0] == 400  # 안내 확인 없이는 순회하지 않는다
     assert run({"feature": "rm -rf", "values": {}})[0] == 400
-    assert run({"feature": "cleanup", "values": {}, "confirmed": True})[0] == 400  # 준비 중
+    assert run({"feature": "cleanup", "values": {}, "confirmed": True})[0] == 400  # 후보 승인 주소에서만 받는다
+    assert run({"feature": "suggest", "values": {}})[0] == 400  # 후보 조회 전용 주소에서만 받는다
     assert run({"feature": "backup", "values": {"x": 1}, "confirmed": True})[0] == 400
     assert not dash.runner.running()
     status, data = call(port, "GET", "/api/features", token=dash.token)
     assert status == 200 and json.loads(data)["stopKey"] == "F9"
+
+
+def test_dashboard_suggest_filters_local_candidates_and_returns_cleanup_csv(server):
+    from kakaotalk_archive.cleanup import read_list
+
+    dash, port = server
+    for rid, title in [("abc", "=시험방"), ("def", "다른 방")]:
+        write_room(dash.archive, f"{rid}_{title}", {"id": rid}, attachments={
+            "files": {"1": {"name": "20200101-000000_1.pdf", "size": 5, "createdAt": 1577836800000},
+                      "2": {"name": "missing.pdf", "size": 10, "createdAt": 1577836800000}},
+        })
+        folder = dash.archive / f"{rid}_{title}" / "files"
+        folder.mkdir()
+        (folder / "20200101-000000_1.pdf").write_bytes(b"12345")
+    assert call(port, "POST", "/api/suggest", {})[0] == 403
+    request = lambda values: call(port, "POST", "/api/suggest", values, token=dash.token)
+    assert request({"room": "*"})[0] == 400
+    assert request({"min_mb": "inf"})[0] == 400
+    assert json.loads(request({"min_mb": "0.000006"})[1])["count"] == 0
+    status, data = request({"room": "abc", "kind": "files", "older_than": "2021-01-01"})
+    assert status == 200
+    result = json.loads(data)
+    assert result["rooms"] == [{"id": "abc", "title": "=시험방", "count": 1, "bytes": 5}]
+    csv_path = dash.archive / "candidates.csv"
+    csv_path.write_text(result["csv"], encoding="utf-8-sig", newline="")
+    assert '"\t=시험방"' in result["csv"]
+    assert read_list(csv_path) == {"abc": {"20200101-000000_1.pdf"}}
+    assert dash.runner.snapshot() is None
+
+
+@pytest.mark.parametrize("changed", ["added", "content", "name"])
+def test_dashboard_cleanup_rejects_changed_review_without_connecting(server, monkeypatch, capsys, changed):
+    from hashlib import sha256
+
+    from kakaotalk_archive import cleanup
+    from kakaotalk_archive.cli import main
+
+    dash, port = server
+    dash.config.write_text('[cleanup]\nallow = ["abc"]\n', encoding="utf-8")
+    records = {"1": {"name": "old.pdf", "size": 3, "createdAt": 0, "sha256": sha256(b"old").hexdigest()}}
+    write_room(dash.archive, "abc_시험방", {"id": "abc"}, attachments={"files": records})
+    directory = dash.archive / "abc_시험방"
+    files = directory / "files"
+    files.mkdir()
+    (files / "old.pdf").write_bytes(b"old")
+    monkeypatch.setattr(cleanup, "open_session", lambda *args: pytest.fail("변경된 후보로 접속하면 안 됨"))
+    started = []
+    monkeypatch.setattr(dash.runner, "start", lambda *args: started.append(args))
+
+    def request(path, body):
+        return call(port, "POST", "/api/cleanup/" + path, body, token=dash.token)
+
+    assert request("preview", {"room": "other"})[0] == 400
+    status, data = request("preview", {"room": "abc", "kind": "files"})
+    assert status == 200
+    review = json.loads(data)
+    assert review["candidates"] == [{"name": "old.pdf", "kind": "첨부", "bytes": 3}]
+    assert not started and not (dash.archive / "cleanup_plan.json").exists()
+    approval = {"reviewId": review["reviewId"], "confirmed": True}
+    assert call(port, "POST", "/api/cleanup/approve", approval)[0] == 403
+    assert request("approve", {"reviewId": approval["reviewId"]})[0] == 400
+    assert request("approve", {**approval, "reviewId": "unknown"})[0] == 400
+    assert not started
+
+    if changed == "added":
+        (files / "new.pdf").write_bytes(b"new")
+        records["2"] = {"name": "new.pdf", "size": 3, "createdAt": 1, "sha256": sha256(b"new").hexdigest()}
+    elif changed == "content":
+        (files / "old.pdf").write_bytes(b"new")  # 크기는 같지만 후보에서 빠진다
+    else:
+        (files / "old.pdf").rename(files / "new.pdf")
+        records["1"]["name"] = "new.pdf"  # ID와 해시는 같지만 검토한 이름과 달라졌다
+    (directory / "attachments.json").write_text(json.dumps({"files": records}), encoding="utf-8")
+
+    assert request("approve", approval)[0] == 200
+    assert request("approve", approval)[0] == 400  # 한 번 쓴 검토 목록은 다시 승인할 수 없다
+    (feature, _, command, graceful), = started
+    assert (feature, graceful) == ("cleanup", False)
+    assert main(command[3:]) == 2
+    assert "후보와 맞지 않습니다" in capsys.readouterr().err
+    assert not (dash.archive / "cleanup_plan.json").exists()
 
 
 def test_pinned_rows_is_shown_from_the_config_and_saved_when_a_job_starts(server):

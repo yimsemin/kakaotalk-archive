@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -82,6 +83,44 @@ def test_room_outside_allow_list_is_refused(tmp_path):
     make_room(tmp_path, {"a": b"aaa"})
     with pytest.raises(CleanupError, match="allow"):
         asyncio.run(run_cleanup(None, tmp_path, RID, Policy(), ("FILE",), 0, None, log=quiet))
+
+
+def test_candidate_changed_during_server_lookup_blocks_post(tmp_path, monkeypatch):
+    directory = make_room(tmp_path, {"a": b"aaa"})
+    page = FakePage({"a": 3})
+    token = build_plan(directory, RID, ("FILE",)).token
+
+    @asynccontextmanager
+    async def session(*_):
+        yield None, page
+
+    async def server_items(*_):
+        (directory / "files" / "0_a.bin").write_bytes(b"bbb")
+        return {"a": {"id": "a", "size": 3}}
+
+    monkeypatch.setattr(cleanup, "open_session", session)
+    monkeypatch.setattr(cleanup, "_server_items", server_items)
+    with pytest.raises(CleanupError, match="후보와 맞지 않습니다"):
+        asyncio.run(run_cleanup(None, tmp_path, RID, Policy(cleanup_allow={RID}), ("FILE",), 0, token, log=quiet))
+    assert page.trashed == []
+    assert "trashedAt" not in read_json(directory / "attachments.json")["files"]["a"]
+
+
+def test_room_approval_moves_exact_review_when_candidates_are_unchanged(tmp_path, monkeypatch, fake_server):
+    directory = make_room(tmp_path, {"a": b"aaa", "b": b"bbb"})
+    page = FakePage({"a": 3, "b": 3})
+    token = build_plan(directory, RID, ("FILE",), limit=1).token
+
+    @asynccontextmanager
+    async def session(*_):
+        yield None, page
+
+    monkeypatch.setattr(cleanup, "open_session", session)
+    asyncio.run(run_cleanup(None, tmp_path, RID, Policy(cleanup_allow={RID}), ("FILE",), 1, token, log=quiet))
+    assert page.trashed == ["a"]
+    records = read_json(directory / "attachments.json")["files"]
+    assert "trashedAt" in records["a"] and "trashedAt" not in records["b"]
+    assert (directory / "files" / "0_a.bin").read_bytes() == b"aaa"
 
 
 def test_trash_sends_only_candidates_and_confirms_removal(tmp_path, fake_server):
@@ -169,3 +208,18 @@ def test_suggest_filters_and_writes_a_list_cleanup_can_read(tmp_path):
     assert read_list(out) == {RID: {index["files"]["big"]["name"]}}
     with pytest.raises(CleanupError, match="덮어쓰지"):
         write_list(out, items)
+
+
+def test_candidate_csv_protects_excel_text_and_preserves_original_identifiers(tmp_path):
+    room_id = "001234567890123456"
+    title = ' ＋회의, "자료"'
+    names = ("=회의.txt", "'보고서.txt", " 0012.txt ", "20260101-000000_1,자료.pdf")
+    items = [cleanup.Suggestion(room_id, title, "FILE", name, 1, datetime(2026, 1, 1)) for name in names]
+    out = tmp_path / "candidates.csv"
+    write_list(out, items)
+
+    contents = out.read_text(encoding="utf-8-sig")
+    assert f'"\t{room_id}","\t=회의.txt"' in contents
+    rows = list(csv.reader(contents.splitlines()))
+    assert [row[:3] for row in rows[1:]] == [[f"\t{room_id}", f"\t{name}", f"\t{title}"] for name in names]
+    assert read_list(out) == {room_id: set(names)}

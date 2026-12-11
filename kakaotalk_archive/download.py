@@ -16,6 +16,7 @@ import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 
 from .cloud import BASE, AuthError, fetch_chat_lists, list_items, open_session
 from .config import Policy
@@ -175,7 +176,7 @@ def pending(items: list[dict], index_part: dict, folder: Path) -> list[dict]:
 
 async def download_room(download, root: Path, room: CloudRoom, kind: str, items: list[dict], log=print, dry_run: bool = False,
                         pacer: Pacer | None = None, budget: Budget | None = None, stats: Stats | None = None,
-                        workers: int = 1) -> Stats:
+                        workers: int = 1, on_item=None) -> Stats:
     """방의 한 종류(files/media)를 받는다. 작업자 workers개가 항목을 나눠 받는다(이벤트 루프 하나라 기록은 한 번에 하나씩 갱신)."""
     stats = stats if stats is not None else Stats()  # 호출자가 넘기면 중간에 멈춰도 받은 만큼 남는다
     directory = room_dir(root, room)
@@ -226,6 +227,8 @@ async def download_room(download, root: Path, room: CloudRoom, kind: str, items:
                 tmp.unlink(missing_ok=True)
                 stats.failed.append(f"{room.id} {kind} {it['id']}: {exc}")
             done[0] += 1
+            if on_item:
+                on_item()
             if done[0] % 100 == 0:
                 save_index(directory, index)
                 log(f"    {done[0]}/{len(todo)}")
@@ -280,14 +283,35 @@ def _select_targets(lists: dict[str, dict], rooms_filter: set[str] | None, polic
 
 async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy: Policy, limit_rooms: int | None,
                        dry_run: bool, headed: bool, log=print, delay: float = 0.5, max_items: int = 0, max_gb: float = 0,
-                       workers: int = MAX_WORKERS, full: bool = False) -> Stats:
+                       workers: int = MAX_WORKERS, full: bool = False, progress=None) -> Stats:
     for stale in root.glob("*/*/*.part"):  # 이전 실행이 비정상 종료하며 남긴 받다 만 파일
         stale.unlink(missing_ok=True)
     total = Stats()
+    checked, last_update = 0, 0.0
+    current: Stats | None = None
+    target_count: int | None = None
+    title, kind = "", ""
+
+    def publish(force: bool = False, stop_reason: str = "") -> None:
+        nonlocal last_update
+        if not progress or (not force and monotonic() - last_update < 1):
+            return
+        last_update = monotonic()
+        progress("download", download={
+            "checked": checked, "total": target_count, "room": title, "kind": kind, "dryRun": dry_run,
+            "downloaded": total.downloaded + (current.downloaded if current else 0),
+            "bytes": total.bytes + (current.bytes if current else 0),
+            "failed": len(total.failed) + (len(current.failed) if current else 0),
+            "stopReason": stop_reason,
+        })
+
     pacer = Pacer(delay)
     budget = Budget(max_items, int(max_gb * 1e9))
+    publish(force=True)
     async with open_session(profile, headed, log) as (ctx, page):
         targets = _select_targets(await fetch_chat_lists(page), rooms_filter, policy, limit_rooms)
+        target_count = len(targets)
+        publish(force=True)
         log(f"대상 {len(targets)}개 (방×종류), 동시 {min(workers, MAX_WORKERS)}개{' — 시험(받지 않음)' if dry_run else ''}")
         user_agent = await page.evaluate("navigator.userAgent")
 
@@ -303,8 +327,13 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
             mode = sync_decision(sync.get(kind, {}).get(rid), now, full)
             if mode == "skip":
                 total.rooms_unchanged += 1
+                checked += 1
+                title, kind = "", ""
+                publish()
                 continue
             room = CloudRoom(rid, r["title"], r["chatType"], frozenset())
+            title = room.title
+            publish(force=True)
             known = list(load_index(room_dir(root, room))[VERTICALS[kind]]) if mode == "quick" else None
             total.rooms_quick += mode == "quick"
             total.rooms_full += mode == "full"
@@ -312,16 +341,21 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
             res = await list_items(page, kind, r, int(delay * 1000), "DESC" if mode == "quick" else "ASC", known)
             if res["status"] != 200:
                 total.failed.append(f"{rid} {kind}: 목록 조회 HTTP {res['status']}")
+                checked += 1
+                title, kind = "", ""
+                publish()
                 continue
-            s = Stats()
+            s = current = Stats()
             stop = False
             try:
-                await download_room(download, root, room, kind, res["items"], log, dry_run, pacer, budget, stats=s, workers=workers)
+                await download_room(download, root, room, kind, res["items"], log, dry_run, pacer, budget,
+                                    stats=s, workers=workers, on_item=publish if progress else None)
             except BudgetReached:
                 total.stopped, stop = "이번 실행의 상한(--max-items/--max-gb)에 도달해 멈춤. 다시 실행하면 이어서 받습니다", True
             except RateLimited as exc:
                 total.stopped, total.rate_limited, stop = str(exc), True, True
             total.add(s)
+            current = None
             if n % 10 == 0 or s.downloaded:
                 log(f"  [{n}/{len(targets)}] {kind} 새로 {s.downloaded}, 건너뜀 {s.skipped}, 실패 {len(s.failed)} "
                     f"(누계 {total.downloaded}개, {total.bytes / 1e9:.2f} GB)")
@@ -330,4 +364,8 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
                 save_sync(root, sync)
             if stop:
                 break
+            checked += 1
+            title, kind = "", ""
+            publish()
+    publish(force=True, stop_reason=total.stopped)
     return total

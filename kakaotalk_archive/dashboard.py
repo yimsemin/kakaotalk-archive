@@ -5,8 +5,11 @@
 """
 from __future__ import annotations
 
+import io
 import json
+import math
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -19,11 +22,12 @@ from pathlib import Path
 
 from .config import ConfigError, load_policy, save_pinned_rows
 from .control import STOP_KEY
-from .features import FeatureError, build_argv, get_feature, public_view, setting_values
+from .features import (CLEANUP_APPROVE_PATH, CLEANUP_PREVIEW_PATH, SUGGEST_PATH, FeatureError, build_argv, get_feature,
+                       public_view, setting_values)
 from .jobs import JobBusy, JobRunner
 from .jsonio import read_json, write_text
 from .naming import is_local_id
-from .store import load_index
+from .store import ATTACHMENTS_FILE, load_index
 from .verify import SUMMARY_FILE
 
 WEB = Path(__file__).parent / "web"
@@ -65,16 +69,26 @@ def collect_data_stats(archive: Path) -> dict:
     rooms = local_rooms = messages = text_bytes = trashed = 0
     first = last = last_backup = ""
     kinds = {"photo": [0, 0], "video": [0, 0], "file": [0, 0]}  # [개수, 바이트]
-    for manifest in archive.glob("*/manifest.json"):
-        info, directory = read_json(manifest), manifest.parent
-        rooms += 1
+    room_details = []
+    directories = {path.parent for name in ("manifest.json", ATTACHMENTS_FILE) for path in archive.glob(f"*/{name}")}
+    for directory in sorted(directories):
+        info = read_json(directory / "manifest.json")
+        rooms += bool(info)
         local_rooms += is_local_id(info.get("id", ""))
-        messages += info.get("messageCount", 0)
+        message_count = info.get("messageCount", 0)
+        messages += message_count
         first = min(filter(None, (first, info.get("firstDate") or "")), default="")
         last = max(last, info.get("lastDate") or "")
         last_backup = max(last_backup, info.get("lastBackupAt") or "")
         text_bytes += sum(p.stat().st_size for p in (directory / "messages").glob("*.txt"))
-        for kind, records in load_index(directory).items():
+        index = load_index(directory)
+        attachments = sum(map(len, index.values()))
+        if info or attachments:
+            room_id, _, title = directory.name.partition("_")
+            room_details.append({"id": room_id, "title": info.get("title") or title or directory.name,
+                                 "folder": directory.name, "messages": message_count if info else None,
+                                 "lastDate": info.get("lastDate"), "attachments": attachments})
+        for kind, records in index.items():
             for rec in records.values():
                 trashed += "trashedAt" in rec
                 bucket = "file" if kind == "files" else "video" if Path(rec["name"]).suffix.lower() in VIDEO_EXTENSIONS else "photo"
@@ -82,6 +96,7 @@ def collect_data_stats(archive: Path) -> dict:
                 kinds[bucket][1] += rec.get("size", 0)
     return {"rooms": rooms, "localRooms": local_rooms, "messages": messages, "textBytes": text_bytes, "firstDate": first or None, "lastDate": last or None,
             "lastBackupAt": last_backup or None, "trashed": trashed,
+            "roomDetails": sorted(room_details, key=lambda room: room["lastDate"] or "", reverse=True),
             **{k: {"count": c, "bytes": b} for k, (c, b) in kinds.items()}}
 
 
@@ -131,13 +146,16 @@ class Dashboard:
         self.stats = StatsCache(archive)
         self.opener = open_folder
         self.quit_event = threading.Event()
+        self._review_lock = threading.Lock()
+        self._cleanup_review: tuple[str, list[str]] | None = None
 
     def features_view(self) -> dict:
         try:
-            pinned = load_policy(self.config).pinned_rows
-        except ConfigError:
-            pinned = 0  # 설정 파일이 잘못되어 있으면 작업을 실행할 때 안내가 나온다
-        return public_view({"pinned_rows": pinned}) | {"stopKey": STOP_KEY}
+            policy = load_policy(self.config)
+            pinned, cleanup_rooms = policy.pinned_rows, sorted(policy.cleanup_allow)
+        except (OSError, ValueError):
+            pinned, cleanup_rooms = 0, []  # 설정 오류는 작업을 실행할 때 안내한다
+        return public_view({"pinned_rows": pinned}) | {"stopKey": STOP_KEY, "cleanupRooms": cleanup_rooms}
 
     def state(self) -> dict:
         job = self.runner.snapshot()
@@ -166,6 +184,80 @@ class Dashboard:
         command = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "--config", str(self.config), *argv]
         followup = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "verify"] if feature.verify_after else None
         self.runner.start(feature.id, feature.title, command, feature.graceful_stop, followup)
+
+    def suggest_attachments(self, values: dict) -> dict:
+        from .cleanup import CLEANUP_KINDS, CleanupError, room_totals, suggest, write_suggestions
+
+        if self.runner.running():
+            raise JobBusy("백업이 바뀔 수 있어 실행 중인 작업이 끝난 뒤 후보를 찾을 수 있습니다.")
+        room = values.get("room", "")
+        if not isinstance(room, str) or (room and not re.fullmatch(r"[\w+=-]+", room)):
+            raise FeatureError("방 선택을 확인하세요.")
+        try:
+            selected = CLEANUP_KINDS[values.get("kind", "all")]
+            raw_date = values.get("older_than", "")
+            older_than = datetime.strptime(raw_date, "%Y-%m-%d") if raw_date else None
+            min_bytes = float(values.get("min_mb", 0)) * 1e6
+            if not math.isfinite(min_bytes) or min_bytes < 0:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise FeatureError("종류, 날짜와 최소 크기를 확인하세요.") from None
+        try:
+            items = suggest(self.archive, selected, {room} if room else None, older_than, int(min_bytes))
+        except CleanupError as exc:
+            raise FeatureError(str(exc)) from exc
+        except (OSError, ValueError):
+            raise FeatureError("백업 기록을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.") from None
+        output = io.StringIO(newline="")
+        write_suggestions(output, items)
+        return {"count": len(items), "bytes": sum(item.size for item in items), "csv": output.getvalue(),
+                "rooms": [{"id": rid, "title": title, "count": count, "bytes": size} for rid, title, count, size in room_totals(items)]}
+
+    def preview_cleanup(self, values: dict) -> dict:
+        from .cleanup import CLEANUP_KINDS, KIND_LABELS, CleanupError, prepare_cleanup
+
+        if self.runner.running():
+            raise JobBusy("실행 중인 작업이 끝난 뒤 후보를 확인하세요.")
+        with self._review_lock:
+            self._cleanup_review = None
+        room = values.get("room")
+        if not isinstance(room, str) or not re.fullmatch(r"[\w+=-]+", room):
+            raise FeatureError("정리할 방을 고르세요.")
+        kind, raw_limit = values.get("kind", "all"), str(values.get("limit", ""))
+        try:
+            kinds = CLEANUP_KINDS[kind]
+            limit = int(raw_limit) if raw_limit else 0
+            if raw_limit and (not raw_limit.isdecimal() or limit < 1):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise FeatureError("종류와 최대 후보 수를 확인하세요.") from None
+        try:
+            directory, plan = prepare_cleanup(self.archive, room, load_policy(self.config), kinds, limit)
+        except (CleanupError, ConfigError) as exc:
+            raise FeatureError(str(exc)) from exc
+        except (OSError, ValueError, KeyError):
+            raise FeatureError("설정 또는 백업 기록을 읽지 못했습니다.") from None
+
+        review_id = None
+        if plan.candidates:
+            review_id = secrets.token_urlsafe(24)
+            command = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "--config", str(self.config),
+                       "cleanup", "--room", room, "--kind", kind, "--limit", str(limit), "--headed", "--approve", plan.token]
+            with self._review_lock:
+                self._cleanup_review = review_id, command
+        return {"reviewId": review_id, "room": directory.name.partition("_")[2], "skipped": plan.skipped,
+                "candidates": [{"name": c.name, "kind": KIND_LABELS[c.kind], "bytes": c.size} for c in plan.candidates]}
+
+    def approve_cleanup(self, body: dict) -> None:
+        if body.get("confirmed") is not True:
+            raise FeatureError("후보 목록을 확인하고 휴지통 이동을 승인하세요.")
+        with self._review_lock:
+            review = self._cleanup_review
+            if review is None or body.get("reviewId") != review[0]:
+                raise FeatureError("승인할 후보 목록을 다시 확인하세요.")
+            feature = get_feature("cleanup")
+            self.runner.start(feature.id, feature.title, review[1], feature.graceful_stop)
+            self._cleanup_review = None
 
     def make_handler(self):
         dash = self
@@ -226,6 +318,12 @@ class Dashboard:
                 try:
                     if path == "/api/run":
                         dash.start_job(body)
+                    elif path == SUGGEST_PATH:
+                        return self._json(200, dash.suggest_attachments(body))
+                    elif path == CLEANUP_PREVIEW_PATH:
+                        return self._json(200, dash.preview_cleanup(body))
+                    elif path == CLEANUP_APPROVE_PATH:
+                        dash.approve_cleanup(body)
                     elif path == "/api/stop":
                         dash.runner.stop(force=body.get("force") is True)
                     elif path == "/api/open":

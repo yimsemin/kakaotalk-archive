@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 from .control import STOP_KEY
 
 READY, PLANNED = "ready", "planned"
+SUGGEST_PATH = "/api/suggest"
+CLEANUP_PREVIEW_PATH = "/api/cleanup/preview"
+CLEANUP_APPROVE_PATH = "/api/cleanup/approve"
 # 화면의 탭. (id, 탭 이름)
 GROUPS = (
     ("export", "대화 내보내기"),
@@ -66,7 +69,7 @@ class Feature:
     group: str
     title: str
     summary: str
-    command: str = ""  # cli 하위 명령 이름. 준비 중이면 비운다
+    command: str = ""  # 하위 프로세스로 실행할 CLI 명령 이름
     status: str = READY
     tags: tuple[str, ...] = ()
     notice: tuple[str, ...] = ()  # 실행 전에 읽고 확인해야 하는 안내. 있으면 확인 체크가 있어야 실행된다
@@ -76,6 +79,8 @@ class Feature:
     graceful_stop: bool = False  # 멈추기가 "처리 중이던 방까지 마치고 저장"인가(아니면 바로 끝냄)
     needs_screen: bool = False  # 카카오톡 화면을 쓰는가(Windows 전용)
     planned_note: str = ""
+    preview: str = ""  # 작업을 시작하지 않고 화면에서 바로 결과를 받을 주소
+    approve: str = ""  # 후보를 검토한 뒤 승인할 주소
 
 
 def _headed() -> Option:
@@ -107,19 +112,24 @@ FEATURES: tuple[Feature, ...] = (
     Feature("snapshot", "cloud_backup", "톡클라우드 목록 수집", "톡클라우드의 방 목록과 첨부 파일명을 모읍니다(방 이름 매칭용).",
             "snapshot", tags=(TAG_CLOUD,), options=(_headed(),)),
     Feature("download", "cloud_backup", "첨부파일·사진·영상 받기", "방 폴더로 받습니다. 다시 실행하면 이어서 받습니다.",
-            "download", tags=(TAG_CLOUD,), verify_after=True, options=(
+            "download", tags=(TAG_CLOUD,), fixed_flags=("--progress",), verify_after=True, options=(
                 _headed(),
                 Option("dry_run", "받지 않고 개수·용량만 세기", "flag", "--dry-run", "처음에는 켜서 받을 양을 확인하세요."),
                 Option("full", "전체 확인", "flag", "--full", "바뀌지 않은 방도 모두 조회합니다. 오래 걸립니다."),
                 Option("max_items", "이번에 받을 최대 항목 수", "int", "--max-items", "비워 두면 제한 없음", minimum=1, maximum=10_000_000),
                 Option("max_gb", "이번에 받을 최대 용량(GB)", "float", "--max-gb", "비워 두면 제한 없음", minimum=0.1, maximum=100_000))),
     Feature("cleanup", "cloud_trash", "톡클라우드 휴지통 정리", "로컬에 검증된 첨부만 휴지통으로 옮깁니다. 후보를 확인하고 승인한 뒤에만 옮깁니다.",
-            status=PLANNED, tags=(TAG_CLOUD,), planned_note="화면 연결 예정(지금은 명령줄 cleanup으로 사용).", options=(
-                Option("room", "정리할 방", "room"),
-                Option("kind", "종류", "choice", default="all", choices=(Choice("all", "파일과 사진·동영상"), Choice("files", "파일만"), Choice("media", "사진·동영상만"))),
-                Option("limit", "후보 수 제한", "int", minimum=1))),
-    Feature("suggest", "cloud_trash", "정리 후보 제안", "방·기준별 정리 후보와 용량을 보여 줍니다.", status=PLANNED, tags=(TAG_READONLY,),
-            planned_note="화면 연결 예정(지금은 명령줄 suggest로 사용).", options=(Option("room", "방", "room"), Option("older_than", "이 날짜보다 오래된 것", "date"))),
+            tags=(TAG_CLOUD,), preview=CLEANUP_PREVIEW_PATH, approve=CLEANUP_APPROVE_PATH, options=(
+                Option("room", "정리할 방", "room", primary=True, help="설정의 [cleanup] allow에 등록된 방만 표시됩니다."),
+                Option("kind", "종류", "choice", default="all", primary=True, choices=(Choice("all", "모두"), Choice("files", "첨부 파일"), Choice("media", "사진·동영상"))),
+                Option("limit", "최대 후보 수", "int", minimum=1, primary=True, help="비워 두면 조건에 맞는 항목을 모두 확인합니다."))),
+    Feature("suggest", "cloud_trash", "정리 후보 제안", "이 PC의 백업에서 조건에 맞는 후보를 찾고 목록을 CSV로 저장합니다.",
+            tags=(TAG_READONLY,), preview=SUGGEST_PATH, options=(
+        Option("room", "방", "room", primary=True),
+        Option("kind", "종류", "choice", default="all", primary=True, choices=(
+            Choice("all", "모두"), Choice("files", "첨부 파일"), Choice("media", "사진·동영상"))),
+        Option("older_than", "이 날짜보다 먼저 올라온 항목", "date", primary=True),
+        Option("min_mb", "최소 크기(MB)", "float", primary=True, minimum=0))),
     Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 백업 폴더의 verify.md에 씁니다. 기본 검증은 대화 내보내기·첨부 받기가 끝나면 자동으로 실행되며, 여기서는 직접 실행하거나 해시까지 정밀하게 검증합니다.", "verify", tags=(TAG_READONLY,), options=(
         Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 검증에는 없는 정밀 검증입니다. 더 꼼꼼하지만 오래 걸립니다."),)),
 )
@@ -151,7 +161,7 @@ def _number(opt: Option, raw, cast):
 
 def build_argv(feature: Feature, values: dict) -> list[str]:
     """화면에서 고른 값을 cli 하위 명령의 인자 목록으로 바꾼다. 목록에 없는 키·값은 거부한다. 설정 파일에 저장하는 값(setting)은 인자에 넣지 않는다."""
-    if feature.status != READY:
+    if feature.status != READY or not feature.command:
         raise FeatureError("아직 실행할 수 없는 기능입니다")
     unknown = set(values) - {o.key for o in feature.options}
     if unknown:
@@ -213,4 +223,5 @@ def public_view(defaults: dict[str, object] | None = None) -> dict:
     return {"groups": [{"id": g, "title": t} for g, t in GROUPS],
             "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
                           "notice": list(f.notice), "graceful": f.graceful_stop, "screen": f.needs_screen, "plannedNote": f.planned_note,
+                          "preview": f.preview, "approve": f.approve,
                           "options": [opt(o) for o in f.options]} for f in FEATURES]}
