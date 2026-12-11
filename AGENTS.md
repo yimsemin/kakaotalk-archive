@@ -49,12 +49,12 @@ UI·CLI·오류 안내와 앱이 에이전트에게 보내는 요청문·안내�
 - 같은 프로젝트의 서버는 하나만 켠다. 이미 켜져 있으면 기존 주소를 브라우저에서 열고 알린다. 새로 시작할 때는 프로젝트별 포트를 쓰고 다른 프로세스가 사용 중이면 다음 포트를 고른다. 본인 전용이면 외부 접속을 막고, 다른 기기는 필요한 범위에만 허용한다. 서버를 켜면 브라우저를 자동으로 연다.
 - 런타임이 없으면 설치를 안내하고 멈춘다. 종료 시 서버가 꺼졌음을 알린다.
 
-<!-- ysm-baseline:start rev=2270854182 -->
+<!-- ysm-baseline:start rev=3062316474 -->
 ## 공통 작업 규칙
 
 이 구역은 [`ysm-skills` 프로젝트 적용 표준](https://github.com/yimsemin/ysm-skills/blob/main/baseline/project-standard.md)에 따라 갱신한다. 프로젝트 고유 규칙과 채택한 [조건부 기준](https://github.com/yimsemin/ysm-skills/blob/main/baseline/conditional-rules.md)은 관리 구역 밖에 둔다.
 
-- Git 훅은 `core.hooksPath=.githooks`로 활성화한다. 커밋 메시지와 PR 제목·본문에는 기여자와 봇 모두 AI 표식·트레일러를 넣지 않는다. PR이 필요한 보호 브랜치에서는 GitHub 기여 검사를 필수로 둔다.
+- Git 훅은 `core.hooksPath=.githooks`로 활성화한다. 커밋 메시지와 PR 제목·본문에는 기여자와 봇 모두 AI 표식·트레일러를 넣지 않는다.
 - 저장소 내부 작업 브랜치는 `feat/`, `fix/`, `docs/`, `chore/`, `ci/` 뒤에 kebab-case를 권장한다. 커밋·PR 제목은 `<type>(<선택 scope>): <요약>` 형식을 따른다.
 - `main`과 `develop`은 PR로 갱신한다. `main`의 첫 커밋과 쓰기 권한자가 한 명인 저장소의 직행 선언은 예외다. 보호 브랜치와 태그의 강제 변경은 팀의 승인과 [표준에 명시된 보호 절차](https://github.com/yimsemin/ysm-skills/blob/main/baseline/project-standard.md#git-예외와-프로젝트별-설정)를 따른다.
 - Dependabot이 지원하는 의존성 또는 외부 GitHub Actions를 실제로 사용하는 활성 저장소에는 Dependabot을 설정한다. Dependabot PR은 유지관리자가 검토 후 승인해 병합하고 작업 브랜치를 정리한다. 자동 병합은 금지한다.
