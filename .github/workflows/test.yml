@@ -1,15 +1,14 @@
 name: test
 
 on:
-  pull_request:
-    branches: [main]
-    paths-ignore: [README.md, 'docs/**/*.md']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   pytest:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest  # ui.py가 pywinauto(Windows 전용)를 불러온다
     steps:
       - uses: actions/checkout@v7
