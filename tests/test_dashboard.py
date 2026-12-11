@@ -230,7 +230,7 @@ def test_dashboard_suggest_filters_local_candidates_and_returns_cleanup_csv(serv
     assert result["rooms"] == [{"id": "abc", "title": "=시험방", "count": 1, "bytes": 5}]
     csv_path = dash.archive / "candidates.csv"
     csv_path.write_text(result["csv"], encoding="utf-8-sig", newline="")
-    assert "'=시험방" in result["csv"]
+    assert '"\t=시험방"' in result["csv"]
     assert read_list(csv_path) == {"abc": {"20200101-000000_1.pdf"}}
     assert dash.runner.snapshot() is None
 

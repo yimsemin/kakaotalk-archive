@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -207,3 +208,18 @@ def test_suggest_filters_and_writes_a_list_cleanup_can_read(tmp_path):
     assert read_list(out) == {RID: {index["files"]["big"]["name"]}}
     with pytest.raises(CleanupError, match="덮어쓰지"):
         write_list(out, items)
+
+
+def test_candidate_csv_protects_excel_text_and_preserves_original_identifiers(tmp_path):
+    room_id = "001234567890123456"
+    title = ' ＋회의, "자료"'
+    names = ("=회의.txt", "'보고서.txt", " 0012.txt ", "20260101-000000_1,자료.pdf")
+    items = [cleanup.Suggestion(room_id, title, "FILE", name, 1, datetime(2026, 1, 1)) for name in names]
+    out = tmp_path / "candidates.csv"
+    write_list(out, items)
+
+    contents = out.read_text(encoding="utf-8-sig")
+    assert f'"\t{room_id}","\t=회의.txt"' in contents
+    rows = list(csv.reader(contents.splitlines()))
+    assert [row[:3] for row in rows[1:]] == [[f"\t{room_id}", f"\t{name}", f"\t{title}"] for name in names]
+    assert read_list(out) == {room_id: set(names)}

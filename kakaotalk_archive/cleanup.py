@@ -29,6 +29,7 @@ TRASH_URL = f"{API}/trashcan"
 BATCH = 20  # 한 요청에 보내는 항목 수(서버 한도는 100)
 LIST_COLUMNS = ("방 ID", "백업 파일명")  # 목록 CSV에서 읽는 열
 SUGGEST_COLUMNS = (*LIST_COLUMNS, "대화방", "종류", "MB", "올린 날짜")  # 후보 목록 CSV의 열
+CSV_TEXT_PREFIX = "\t"  # 인용된 셀의 텍스트를 Excel에서 수식이나 숫자로 해석하지 않게 한다.
 KIND_LABELS = {"FILE": "첨부", "MEDIA": "사진·동영상"}
 CLEANUP_KINDS = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}
 CANDIDATES_CHANGED = "승인 토큰이 현재 후보와 맞지 않습니다. 후보를 다시 확인하고 승인하세요"
@@ -174,12 +175,11 @@ def write_list(path: Path, items: list[Suggestion]) -> None:
 
 
 def write_suggestions(output: TextIO, items: list[Suggestion]) -> None:
-    writer = csv.writer(output)
+    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
     writer.writerow(SUGGEST_COLUMNS)
     for item in items:
-        # 방 이름은 표시용이므로 스프레드시트에서 수식으로 읽지 않게 한다.
-        title = "'" + item.room if item.room.lstrip().startswith(("=", "+", "-", "@")) else item.room
-        writer.writerow((item.room_id, item.name, title, KIND_LABELS[item.kind], f"{item.size / 1e6:.2f}", f"{item.created:%Y-%m-%d}"))
+        text_cells = (CSV_TEXT_PREFIX + value for value in (item.room_id, item.name, item.room))
+        writer.writerow((*text_cells, KIND_LABELS[item.kind], f"{item.size / 1e6:.2f}", f"{item.created:%Y-%m-%d}"))
 
 
 def read_list(path: Path) -> dict[str, set[str]]:
@@ -191,8 +191,10 @@ def read_list(path: Path) -> dict[str, set[str]]:
                 raise CleanupError(f"목록에 필요한 열이 없습니다: {', '.join(LIST_COLUMNS)}")
             targets: dict[str, set[str]] = {}
             for row in reader:
-                room_id, name = ((row[c] or "").strip() for c in LIST_COLUMNS)
-                if not room_id or not name:
+                cells = (row[column] or "" for column in LIST_COLUMNS)
+                room_id, name = (cell.removeprefix(CSV_TEXT_PREFIX) if cell.startswith(CSV_TEXT_PREFIX) else cell.strip()
+                                 for cell in cells)
+                if not room_id.strip() or not name.strip():
                     raise CleanupError(f"목록 {reader.line_num}번째 줄에 빈 값이 있습니다")
                 targets.setdefault(room_id, set()).add(name)
     except (OSError, UnicodeError) as exc:
