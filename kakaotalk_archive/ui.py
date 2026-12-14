@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import os
 import time
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -21,6 +22,8 @@ from .parser import newest_message_time_of_file
 from .walk_policy import CONSECUTIVE, FailureStreak, StopRule
 
 WM_CLOSE = 0x0010
+GA_ROOT = 2
+FAILURE_IMAGE = Path(__file__).resolve().parent.parent / "logs" / "ui_failure.png"  # 탭 맞추기 실패 때 순회가 본 화면
 ROOM_CLASS = "EVA_Window_Dblclk"
 LIST_CLASS = "EVA_VH_ListControl_Dblclk"
 SAVE_DIALOG_TITLE = "다른 이름으로 저장"
@@ -243,10 +246,85 @@ def kakaotalk_version() -> str:
         return "확인 못함"
 
 
-def _click(main, at: tuple[int, int]) -> None:
+def _window_at(point: tuple[int, int]) -> tuple[int | None, int, str]:
+    """화면 좌표에 보이는 최상위 창의 (핸들, 프로세스 ID, 클래스 이름)."""
+    user32 = ctypes.WinDLL("user32")  # pywinauto와 공유하는 windll의 인자 형식을 바꾸지 않는다
+    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    user32.GetAncestor.argtypes, user32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+    handle = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(*point)), GA_ROOT)
+    pid, name = wintypes.DWORD(), ctypes.create_unicode_buffer(128)
+    user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(pid))
+    user32.GetClassNameW(wintypes.HWND(handle), name, 128)
+    return handle, pid.value, name.value
+
+
+def _blocker(main, point: tuple[int, int]) -> str | None:
+    """point를 클릭하면 메인 창이 아닌 곳이 눌리는 경우 그 창의 클래스 이름. 눌러도 되면 None."""
+    handle, pid, name = _window_at(point)
+    if handle == main.handle or (pid == main.process_id() and name != ROOM_CLASS):  # 카카오톡의 말풍선·알림 창은 둔다
+        return None
+    return name or "화면 밖"
+
+
+def _screen_point(main, at: tuple[int, int]) -> tuple[int, int]:
     r = main.rectangle()
-    mouse.click(coords=(r.left + round(at[0] * _scale), r.top + round(at[1] * _scale)))
+    return r.left + round(at[0] * _scale), r.top + round(at[1] * _scale)
+
+
+def _click(main, at: tuple[int, int]) -> None:
+    point = _screen_point(main, at)
+    if _blocker(main, point) is not None:
+        main.set_focus()  # 앞으로 가져온 뒤 한 번 더 본다
+        time.sleep(0.5)
+        if (name := _blocker(main, point)) is not None:
+            raise UiError(f"카카오톡 창이 다른 창에 가려져 있음 (가린 창: {name})")
+    mouse.click(coords=point)
     time.sleep(0.8)
+
+
+def _is_elevated(pid: int) -> str:
+    """프로세스가 관리자 권한인지. 카카오톡만 관리자면 Windows가 클릭·키 입력을 막는다."""
+    kernel32, advapi32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return "확인 못함"
+    token, value, size = wintypes.HANDLE(), wintypes.DWORD(), wintypes.DWORD()
+    try:
+        if not advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return "확인 못함"
+        ok = advapi32.GetTokenInformation(token, 20, ctypes.byref(value), 4, ctypes.byref(size))  # TokenElevation
+        kernel32.CloseHandle(token)
+        return ("관리자" if value.value else "일반") if ok else "확인 못함"
+    finally:
+        kernel32.CloseHandle(process)
+
+
+def _log_failure_state(main, log) -> None:
+    """탭 맞추기에 실패했을 때 원인을 가릴 정보를 남긴다. 진단이 실패해도 원래 오류를 가리지 않는다."""
+    try:
+        r = main.rectangle()
+        user32 = ctypes.windll.user32
+        log(f"  진단: 화면 {user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}, 원격 세션 {'예' if user32.GetSystemMetrics(0x1000) else '아니오'}, "
+            f"창 위치 ({r.left},{r.top}) 크기 {r.width()}x{r.height()}")
+        log(f"  진단: 권한 카카오톡 {_is_elevated(main.process_id())} / 이 작업 {_is_elevated(os.getpid())}, "
+            f"클릭 지점을 가린 창 {_blocker(main, _screen_point(main, CLICK_FILTER['all'])) or '없음'}")
+        FAILURE_IMAGE.parent.mkdir(parents=True, exist_ok=True)
+        _capture(main).save(FAILURE_IMAGE)
+        log(f"  진단: 화면을 {FAILURE_IMAGE}에 저장함 (채팅 목록이 보이므로 공유할 때 주의)")
+    except Exception as exc:
+        log(f"  진단: 화면 상태를 다 읽지 못함 ({exc})")
+
+
+def _prepare_list(main, log) -> None:
+    try:
+        ensure_all_tab(main)
+    except UiError:
+        _log_failure_state(main, log)
+        raise
 
 
 def _park_mouse(main) -> None:
@@ -300,7 +378,7 @@ def ensure_all_tab(main) -> None:
         _click(main, CLICK_FILTER["all"])
         img = _capture(main)
     if _dark_fraction(img, BOX_CHAT_TAB) < 0.1 or _dark_fraction(img, BOX_FILTER["all"]) < 0.5:
-        raise UiError("'채팅 - 전체' 탭으로 맞추지 못함 (창 크기·배율이 기준과 다름)")
+        raise UiError("'채팅 - 전체' 탭으로 맞추지 못함 (창이 가려졌거나 화면 표시가 기준과 다름)")
 
 
 def _set_filter(main, which: str) -> None:
@@ -449,7 +527,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     control이 있으면 진행 상황을 기록하고, 멈춤 신호가 오면 처리 중이던 방까지 마치고 멈춘다."""
     control = control or RunControl()
     with _kakaotalk_window(inbox, log) as main:
-        ensure_all_tab(main)
+        _prepare_list(main, log)
         result = WalkResult()
 
         def progress() -> None:
@@ -517,7 +595,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
     잠시 기다려 새 대화가 오면 다시 위에서부터 처리한다. 사용자가 읽기를 승인했을 때만 호출한다."""
     control = control or RunControl()
     with _kakaotalk_window(inbox, log) as main:
-        ensure_all_tab(main)
+        _prepare_list(main, log)
         result = UnreadResult()
         control.stage("unread", attempts=0, exported=0, failures=0)
         _set_filter(main, "unread")
