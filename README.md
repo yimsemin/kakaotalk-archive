@@ -129,6 +129,9 @@ uv run python -m kakaotalk_archive cleanup --room <방 ID> --limit 1            
 uv run python -m kakaotalk_archive cleanup --room <방 ID> --limit 1 --approve <토큰> --headed  # 승인한 후보만 휴지통으로 이동(로컬 파일은 그대로)
 uv run python -m kakaotalk_archive cleanup --list <목록.csv>                                   # 목록(열: 방 ID, 백업 파일명)의 항목만. 같은 명령에 --approve <토큰> --headed를 붙이면 이동
 
+# 시험 중: 분리 데스크톱 창 열기 (Windows 전용, 아직 연결 시험 전)
+uv run python -m kakaotalk_archive desktop
+
 uv run pytest   # 테스트
 ```
 

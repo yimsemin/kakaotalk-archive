@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드) / desktop(분리 데스크톱, 시험 중)."""
 from __future__ import annotations
 
 import argparse
@@ -95,6 +95,7 @@ def _build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--headed", action="store_true", help=HEADED_HELP)
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
+    sub.add_parser("desktop", help="분리 데스크톱 창을 연다(시험 중, Windows 전용)")
     dash = sub.add_parser("dashboard", help="웹 대시보드를 연다(이 창이 켜져 있는 동안만 동작하고, 창을 닫으면 꺼진다)")
     dash.add_argument("--port", type=int, default=8765, help="시작할 포트(사용 중이면 다음 번호, 기본 8765)")
     dash.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않는다")
@@ -215,6 +216,10 @@ def main(argv: list[str] | None = None) -> int:
             return _dashboard(args)
         if args.cmd == "suggest":
             return _suggest(args)
+        if args.cmd == "desktop":
+            from .desktop import open_desktop
+
+            return open_desktop()
         policy = load_policy(args.config)
         if args.cmd == "download":
             return _download(args, policy)
