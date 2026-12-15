@@ -16,6 +16,7 @@ from .jsonio import write_json
 STOP_KEY = "F9"
 _STOP_VK = 0x78  # F9. 순회가 보내는 키(방향키·Home·Ctrl+S 등)와 겹치지 않는다
 STOP_REASON = "사용자가 멈춤"
+TIME_LIMIT_REASON = "시간 제한에 도달"
 PROGRESS_FILE = "progress.json"
 STOP_FILE = "_stop"
 
@@ -29,8 +30,9 @@ def _key_is_down() -> bool:
 
 
 class RunControl:
-    def __init__(self, archive: Path | None = None, command: str = "", poll_key: bool = True) -> None:
+    def __init__(self, archive: Path | None = None, command: str = "", poll_key: bool = True, debug: bool = False) -> None:
         self.archive = archive
+        self.debug = debug  # 실패한 화면을 이미지로 남기는가
         self.stopped = False  # 멈춤 신호를 받았는가
         self._key_hit = threading.Event()
         self._done = threading.Event()

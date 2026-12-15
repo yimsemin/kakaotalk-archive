@@ -12,7 +12,7 @@ from datetime import datetime
 
 from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED
 
-TITLE = "KakaoTalk Archive 분리 데스크톱 (닫거나 최소화하면 안쪽 백업이 멈출 수 있음)"
+TITLE = "KakaoTalk Archive 분리 데스크톱 (닫으면 안쪽 백업이 멈출 수 있음 · 최소화하지 않고 두기를 권장)"
 NO_SESSION = 0xFFFFFFFF
 DESKTOP_SIZE = (1600, 900)  # 분리 데스크톱 해상도. 화면이 작으면 그에 맞춘다
 

@@ -1,4 +1,6 @@
 """카카오톡 없이 합성 화면 이미지와 가짜 창으로 화면 읽기 함수(선택 띠·안읽음 배지·지문), 내보내기 결과 집계, 가린 창 클릭 차단을 시험한다."""
+import contextlib
+
 import pytest
 
 pytest.importorskip("pywinauto")
@@ -116,3 +118,40 @@ def test_click_ignores_kakaotalk_tooltip_windows(monkeypatch, clicks):
     monkeypatch.setattr(ui, "_window_at", lambda _: (4, 10, "tooltips_class32"))
     ui._click(FakeMain(), (10, 10))
     assert clicks == [(10, 10)]
+
+
+def test_missing_selection_is_read_again_before_giving_up(monkeypatch):
+    reads = iter([ui.Selection(None, None, None), ui.Selection(None, (200, 269), "row")])
+    monkeypatch.setattr(ui, "_recover", lambda main: None)
+    monkeypatch.setattr(ui, "_read_selection", lambda main: next(reads))
+    monkeypatch.setattr(ui.time, "sleep", lambda seconds: None)
+    assert ui._find_selection_again(None).fp == "row"
+    monkeypatch.setattr(ui, "_read_selection", lambda main: ui.Selection(None, None, None))
+    assert ui._find_selection_again(None) is None
+
+
+def test_walk_returns_its_result_when_kakaotalk_disappears(monkeypatch, tmp_path):
+    """카카오톡이 도중에 종료돼도 그때까지의 결과를 돌려줘야 보관 안내를 할 수 있다."""
+    main = type("Main", (), {"handle": 0})()
+
+    def gone(main):
+        raise OSError("창이 사라짐")
+
+    monkeypatch.setattr(ui, "_kakaotalk_window", lambda inbox, log: contextlib.nullcontext(main))
+    for name in ("_prepare_list", "_go_top", "_park_mouse"):
+        monkeypatch.setattr(ui, name, lambda *args: None)
+    monkeypatch.setattr(ui, "_read_selection", gone)
+    result = ui.walk_and_export(tmp_path, log=lambda text: None)
+    assert "카카오톡이 종료됨" in result.aborted and not result.finished
+
+
+@pytest.mark.parametrize("bands, presses", [([(200, 269)], 0), ([None, (200, 269)], 1)])
+def test_down_is_pressed_again_only_when_the_band_stays_missing(monkeypatch, bands, presses):
+    """늦게 그려진 것뿐이면 누르지 않는다(누르면 방 하나를 건너뛴다)."""
+    reads = iter([ui.Selection(None, band, None) for band in bands])
+    keys = []
+    monkeypatch.setattr(ui, "_read_selection", lambda main: next(reads))
+    monkeypatch.setattr(ui.keyboard, "send_keys", keys.append)
+    monkeypatch.setattr(ui.time, "sleep", lambda seconds: None)
+    assert ui._step_past_blank(None, lambda text: None, False, 45).band == (200, 269)
+    assert keys == ["{DOWN}"] * presses

@@ -125,6 +125,18 @@ function updateRoomOptions(select, rooms, placeholder) {
   if (select.value !== selected) select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// 중단되었거나 저장을 미룬 내보내기: 저장하면 무엇이 비는지 보여 주고 묻는다
+function pendingBox(status) {
+  const count = `${number(status.pendingExports)}개`;
+  const button = h("button", { type: "button", class: "btn btn--small", "data-save": "", text: "지금 백업에 저장", onclick: async () => {
+    if (!window.confirm(`내보낸 파일 ${count}를 지금 백업에 저장할까요?${status.pendingNotice ? `\n\n${status.pendingNotice}` : ""}`)) return;
+    try { render(await api("/api/save-pending", { confirmed: true })); } catch (e) { alert(e.message); }
+  } });
+  return h("div", { class: "callout callout--warn pending-save" }, h("strong", { text: `아직 백업에 저장하지 않은 내보내기 ${count}` }),
+    status.pendingNotice ? h("p", { text: `지금 저장하면: ${status.pendingNotice}` }) : null,
+    h("p", { text: "‘대화 내보내기’를 다시 실행해 끝까지 마치면 함께 저장됩니다." }), button);
+}
+
 function renderStatus(s, d) {
   if (s) statusInput = [s, d];
   if (!statusInput) return;
@@ -142,6 +154,7 @@ function renderStatus(s, d) {
     type: "button", class: "tab", role: "tab", "aria-selected": id === statusTab, text: title, onclick: () => { statusTab = id; renderStatus(); } })));
   const panel = statusTab === "data" ? dataTable(data) : statusTab === "rooms" ? roomsTable(data) : tasksTable(status, data);
   $("status").replaceChildren(
+    ...(status.pendingExports ? [pendingBox(status)] : []),
     ...(statusTab === "data" && data.roomDetails?.length === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
     bar, h("div", { class: "card panel", role: "tabpanel" }, panel));
 }
@@ -455,6 +468,7 @@ function render(data) {
   if (data) { job = data.job; renderStatus(data.status, data.data); renderLastRange(data.status); }
   renderJob();
   const running = job && job.state !== "done";
+  document.querySelectorAll(".pending-save").forEach((box) => { box.hidden = !!running; }); // 작업 중에는 파일이 늘어나는 중이다
   const liveGroup = running ? (meta.features.find((f) => f.id === job.feature) || {}).group : null;
   document.querySelectorAll("button[data-run]").forEach((b) => {
     const planned = meta.features.find((f) => f.id === b.dataset.run).status !== "ready";

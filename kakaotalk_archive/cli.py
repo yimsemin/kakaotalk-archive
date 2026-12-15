@@ -58,6 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--inbox-only", action="store_true", help="내보내기만 하고 백업은 갱신하지 않는다(내보낸 파일은 <archive>/_inbox에 남고, 다음 run·process 때 저장된다)")
+    run.add_argument("--debug", action="store_true", help="디버그 모드: 중단되거나 선택 표시가 없을 때의 화면을 logs/에 저장한다(채팅 목록이 보임)")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
     snap = sub.add_parser("snapshot", help="톡클라우드에서 방 목록·첨부 파일명 스냅샷을 모은다")
     snap.add_argument("--out", type=Path, help="저장 위치 (기본 <archive>/cloud_snapshot.json)")
