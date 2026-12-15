@@ -62,6 +62,7 @@ code { background: color-mix(in srgb, currentColor 16%, transparent); padding: 0
 .choice { display: flex; gap: var(--s2); align-items: flex-start; }
 .choice input { margin-top: 7px; }
 .choices { display: grid; gap: var(--s1); }
+.last-range:not(:empty) { margin: var(--s1) 0 var(--s2); }
 input, select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: var(--s1) var(--s2); }
 input[type=number] { width: 8em; }
 details > summary { cursor: pointer; color: var(--accent); }

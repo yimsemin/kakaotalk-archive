@@ -155,8 +155,9 @@ function renderLastRange(status) {
     box.dataset.sig = sig;
     box.replaceChildren(last ? h("button", { type: "button", class: "btn btn--ghost btn--small", text: `지난 실행 구간 (${last.rangeStart ? `${last.rangeStart} 이후` : "전체"})`,
       onclick: () => {
+        // 날짜가 있었으면 '기간 지정'에 그 날짜를 넣고, 전체였으면 '전체 다시'를 고른다
+        document.querySelector(`#${box.dataset.scope} input[value="${last.rangeStart ? "since" : "full"}"]`).click();
         if (last.rangeStart) $(box.dataset.input).value = last.rangeStart;
-        else document.querySelector(`#${box.dataset.scope} input[value="full"]`).click(); // 전체였으면 '전체 다시'를 고른다
       } }) : []);
   });
 }
@@ -178,8 +179,10 @@ function field(feature, o, planned) {
   const label = o.kind === "flag" ? null : radios ? h("span", { class: "label", text: o.label }) : h("label", { for: id, text: o.label });
   const presets = o.presets.length ? h("div", { class: "presets" }, o.presets.map((p) => h("button", { type: "button", class: "btn btn--ghost btn--small", text: `최근 ${p.label}`, disabled: planned,
     onclick: () => { const d = new Date(Date.now() - p.days * 86400000); control.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; } }))) : null;
-  if (o.lastRange && presets) presets.append(h("span", { class: "last-range", "data-input": id, "data-scope": `${feature.id}-${o.showWhen.key}` }));
-  return h("div", { class: "field", id: `${id}-field`, hidden: !!o.showWhen }, label, control, presets, o.help ? h("span", { class: "help", text: o.help }) : null);
+  // '지난 실행 구간'은 날짜 칸이 숨겨져 있어도 보이도록 범위를 고르는 설정의 선택지 위에 둔다
+  const ranged = feature.options.find((x) => x.lastRange && x.showWhen.key === o.key);
+  const lastRange = ranged ? h("div", { class: "last-range", "data-input": `${feature.id}-${ranged.key}`, "data-scope": id }) : null;
+  return h("div", { class: "field", id: `${id}-field`, hidden: !!o.showWhen }, label, lastRange, control, presets, o.help ? h("span", { class: "help", text: o.help }) : null);
 }
 
 function readValues(feature) {
