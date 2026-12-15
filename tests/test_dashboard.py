@@ -235,6 +235,39 @@ def test_dashboard_suggest_filters_local_candidates_and_returns_cleanup_csv(serv
     assert dash.runner.snapshot() is None
 
 
+def test_cleanup_move_keeps_the_search_conditions(server, monkeypatch, capsys):
+    """화면에서 거른 조건(날짜·크기)이 옮길 파일 목록과 실제 이동 명령에 똑같이 적용되어야 한다."""
+    from hashlib import sha256
+
+    from kakaotalk_archive import cleanup
+
+    dash, port = server
+    dash.config.write_text('[cleanup]\nallow = ["abc"]\n', encoding="utf-8")
+    old, new = 1577836800000, 1767225600000  # 2020-01-01, 2026-01-01
+    records = {key: {"name": f"{key}.pdf", "size": size, "createdAt": created, "sha256": sha256(b"x" * size).hexdigest()}
+               for key, size, created in (("target", 20, old), ("small", 5, old), ("recent", 20, new))}
+    write_room(dash.archive, "abc_시험방", {"id": "abc"}, attachments={"files": records})
+    (dash.archive / "abc_시험방" / "files").mkdir()
+    for rec in records.values():
+        (dash.archive / "abc_시험방" / "files" / rec["name"]).write_bytes(b"x" * rec["size"])
+    started = []
+    monkeypatch.setattr(dash.runner, "start", lambda *args: started.append(args))
+
+    values = {"room": "abc", "older_than": "2021-01-01", "min_mb": "0.00001"}
+    post = lambda path, body: json.loads(call(port, "POST", path, body, token=dash.token)[1])
+    review = post("/api/cleanup/preview", values)
+    assert [c["name"] for c in review["candidates"]] == ["target.pdf"]
+    post("/api/cleanup/approve", {"reviewId": review["reviewId"], "confirmed": True})
+
+    def connect(*args):
+        raise cleanup.CleanupError("접속 시도")
+
+    monkeypatch.setattr(cleanup, "open_session", connect)
+    assert main(started[0][2][3:]) == 2
+    assert "접속 시도" in capsys.readouterr().err  # 승인 토큰이 맞아 접속 단계까지 갔다
+    assert [c["id"] for c in json.loads((dash.archive / "cleanup_plan.json").read_text(encoding="utf-8"))["candidates"]] == ["target"]
+
+
 @pytest.mark.parametrize("changed", ["added", "content", "name"])
 def test_dashboard_cleanup_rejects_changed_review_without_connecting(server, monkeypatch, capsys, changed):
     from hashlib import sha256
@@ -261,7 +294,7 @@ def test_dashboard_cleanup_rejects_changed_review_without_connecting(server, mon
     status, data = request("preview", {"room": "abc", "kind": "files"})
     assert status == 200
     review = json.loads(data)
-    assert review["candidates"] == [{"name": "old.pdf", "kind": "첨부", "bytes": 3}]
+    assert review["candidates"] == [{"name": "old.pdf", "kind": "파일", "bytes": 3}]
     assert not started and not (dash.archive / "cleanup_plan.json").exists()
     approval = {"reviewId": review["reviewId"], "confirmed": True}
     assert call(port, "POST", "/api/cleanup/approve", approval)[0] == 403
@@ -297,7 +330,7 @@ def test_pinned_rows_is_shown_from_the_config_and_saved_when_a_job_starts(server
     unread = next(o for o in backup["options"] if o["key"] == "read_unread")
     assert unread["default"] is True and unread["warn"] == "주의"  # 기본으로 선택되고 짧은 주의 표시가 붙는다
     assert backup["tags"] == [{"text": "카카오톡 화면 조작", "warn": True}]  # 제목 옆에는 읽음 처리 태그가 없다
-    assert [f["id"] for f in view["features"] if f["group"] == "check"] == ["verify"]  # 탭 구성
+    assert [f["id"] for f in view["features"] if f["group"] == "backup"] == ["snapshot", "backup", "download", "verify", "schedule"]  # 백업 단계 순서
 
     run = lambda body: call(port, "POST", "/api/run", body, token=dash.token)
     assert run({"feature": "backup", "values": {"pinned_rows": "-1"}, "confirmed": True})[0] == 400  # 잘못된 값은 저장하지 않는다
@@ -322,6 +355,11 @@ def test_open_endpoint_opens_only_the_archive_folder(server):
     assert call(port, "POST", "/api/open", {}, token=dash.token[:-1] + "x")[0] == 403
     dash.archive = dash.archive / "none"
     assert call(port, "POST", "/api/open", {}, token=dash.token)[0] == 400 and len(opened) == 1
+    dash.archive = dash.archive.parent
+    report = lambda: call(port, "POST", "/api/open", {"target": "report"}, token=dash.token)[0]
+    assert report() == 400  # 검증 전에는 보고서가 없다
+    (dash.archive / "verify.md").write_text("# 검증", encoding="utf-8")
+    assert report() == 200 and opened[-1] == dash.archive / "verify.md"
 
 
 def test_state_carries_data_stats_once_computed(server):

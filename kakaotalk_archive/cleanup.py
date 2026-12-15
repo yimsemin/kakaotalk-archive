@@ -30,7 +30,7 @@ BATCH = 20  # 한 요청에 보내는 항목 수(서버 한도는 100)
 LIST_COLUMNS = ("방 ID", "백업 파일명")  # 목록 CSV에서 읽는 열
 SUGGEST_COLUMNS = (*LIST_COLUMNS, "대화방", "종류", "MB", "올린 날짜")  # 후보 목록 CSV의 열
 CSV_TEXT_PREFIX = "\t"  # 인용된 셀의 텍스트를 Excel에서 수식이나 숫자로 해석하지 않게 한다.
-KIND_LABELS = {"FILE": "첨부", "MEDIA": "사진·동영상"}
+KIND_LABELS = {"FILE": "파일", "MEDIA": "사진·동영상"}
 CLEANUP_KINDS = {"files": ("FILE",), "media": ("MEDIA",), "all": ("FILE", "MEDIA")}
 CANDIDATES_CHANGED = "승인 토큰이 현재 후보와 맞지 않습니다. 후보를 다시 확인하고 승인하세요"
 # 페이지 안에서 실행한다. 성공(2xx) 여부만 돌려준다.
@@ -80,13 +80,19 @@ def local_problem(path: Path, rec: dict) -> str:
     if "expectedSize" in rec:
         return "서버 목록 크기와 달랐던 항목"
     if not path.exists():
-        return "로컬 파일 없음"
+        return "이 PC에 파일 없음"
     if path.stat().st_size != rec["size"]:
-        return "로컬 크기가 기록과 다름"
+        return "파일 크기가 기록과 다름"
     return ""
 
 
-def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int = 0, names: set[str] | None = None) -> Plan:
+def matches(rec: dict, older_than: datetime | None, min_bytes: int) -> bool:
+    """후보 조건(이 날짜보다 먼저 올라왔고, 이 크기 이상)에 맞는가. 후보 찾기와 휴지통 이동이 같은 기준을 쓴다."""
+    return rec["size"] >= min_bytes and (older_than is None or datetime.fromtimestamp(int(rec["createdAt"]) / 1000) < older_than)
+
+
+def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int = 0, names: set[str] | None = None,
+               older_than: datetime | None = None, min_bytes: int = 0) -> Plan:
     """attachments.json의 항목 중 파일이 있고 크기·SHA-256이 기록과 같은 것만 후보로 삼는다. 해시는 지금 다시 계산한다.
 
     names를 주면 그 파일명의 항목만 보고, 기록에서 찾지 못한 이름과 이미 옮긴 이름은 skipped에 남긴다."""
@@ -96,6 +102,8 @@ def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int
     for kind in kinds:
         folder = directory / VERTICALS[kind]
         for item_id, rec in sorted(index[VERTICALS[kind]].items(), key=lambda kv: kv[1]["createdAt"]):
+            if not matches(rec, older_than, min_bytes):
+                continue
             path = folder / rec["name"]
             if names is not None:
                 if rec["name"] not in names:
@@ -108,7 +116,7 @@ def build_plan(directory: Path, room_id: str, kinds: tuple[str, ...], limit: int
             if problem := local_problem(path, rec):
                 plan.skipped.append(f"{rec['name']}: {problem}")
             elif file_hash(path) != rec["sha256"]:
-                plan.skipped.append(f"{rec['name']}: 로컬 SHA-256이 기록과 다름")
+                plan.skipped.append(f"{rec['name']}: SHA-256이 기록과 다름")
             else:
                 plan.candidates.append(Candidate(kind, item_id, rec["name"], rec["size"], rec["sha256"]))
     plan.skipped += [f"{name}: 첨부 기록에 없음" for name in sorted(unseen)]
@@ -144,10 +152,10 @@ def suggest(root: Path, kinds: tuple[str, ...], room_ids: set[str] | None = None
         index = load_index(directory)
         for kind in kinds:
             for rec in index[VERTICALS[kind]].values():
-                created = datetime.fromtimestamp(int(rec["createdAt"]) / 1000)
-                if "trashedAt" in rec or rec["size"] < min_bytes or (older_than and created >= older_than):
+                if "trashedAt" in rec or not matches(rec, older_than, min_bytes):
                     continue
                 if not local_problem(directory / VERTICALS[kind] / rec["name"], rec):
+                    created = datetime.fromtimestamp(int(rec["createdAt"]) / 1000)
                     found.append(Suggestion(room_id, title, kind, rec["name"], rec["size"], created))
     return sorted(found, key=lambda s: (-s.size, s.room_id, s.name))
 
@@ -270,16 +278,18 @@ def mark_trashed(directory: Path, done: list[Candidate]) -> None:
     save_index(directory, index)
 
 
-def prepare_cleanup(root: Path, room_id: str, policy: Policy, kinds: tuple[str, ...], limit: int) -> tuple[Path, Plan]:
+def prepare_cleanup(root: Path, room_id: str, policy: Policy, kinds: tuple[str, ...], limit: int,
+                    older_than: datetime | None = None, min_bytes: int = 0) -> tuple[Path, Plan]:
     if room_id not in policy.cleanup_allow:
         raise CleanupError(f"설정의 [cleanup] allow에 없는 방입니다: {room_id}")
     directory = find_room_dir(root, room_id)
-    return directory, build_plan(directory, room_id, kinds, limit)
+    return directory, build_plan(directory, room_id, kinds, limit, older_than=older_than, min_bytes=min_bytes)
 
 
 async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, kinds: tuple[str, ...], limit: int,
-                      approve: str | None, headed: bool = False, log=print) -> Plan:
-    directory, plan = prepare_cleanup(root, room_id, policy, kinds, limit)
+                      approve: str | None, headed: bool = False, log=print, older_than: datetime | None = None,
+                      min_bytes: int = 0) -> Plan:
+    directory, plan = prepare_cleanup(root, room_id, policy, kinds, limit, older_than, min_bytes)
     if approve is not None and approve != plan.token:
         raise CleanupError(CANDIDATES_CHANGED)
     write_json(root / "cleanup_plan.json", {
@@ -294,13 +304,13 @@ async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, k
         return plan
 
     async def recheck() -> None:
-        current = await asyncio.to_thread(build_plan, directory, room_id, kinds, limit)
+        current = await asyncio.to_thread(build_plan, directory, room_id, kinds, limit, None, older_than, min_bytes)
         if approve != current.token:
             raise CleanupError(CANDIDATES_CHANGED)
 
     async with open_session(profile, headed, log) as (_, page):
         done = await trash_candidates(page, plan, log, on_done=lambda d: mark_trashed(directory, d), before_move=recheck)
-    log(f"휴지통으로 이동 완료: {len(done)}개. 로컬 파일은 그대로 있습니다")
+    log(f"휴지통으로 이동 완료: {len(done)}개. 이 PC의 백업 파일은 그대로 있습니다")
     return plan
 
 
@@ -312,7 +322,7 @@ async def run_cleanup_list(profile: Path, root: Path, list_path: Path, policy: P
     if outside:
         raise CleanupError(f"설정의 [cleanup] allow에 없는 방이 목록에 있습니다({len(outside)}개): {', '.join(outside[:5])}")
     directories = {room_id: find_room_dir(root, room_id) for room_id in sorted(targets)}
-    log(f"목록의 방 {len(targets)}개, 파일 {sum(map(len, targets.values()))}개의 로컬 파일을 확인합니다")
+    log(f"목록의 방 {len(targets)}개, 파일 {sum(map(len, targets.values()))}개의 이 PC의 백업 파일을 확인합니다")
     plans: list[Plan] = []
     count = 0
     for room_id, directory in directories.items():
@@ -343,5 +353,5 @@ async def run_cleanup_list(profile: Path, root: Path, list_path: Path, policy: P
             done = await trash_candidates(page, plan, log, skip_mismatch=True,
                                           on_done=lambda d, directory=directory: mark_trashed(directory, d))
             moved += len(done)
-    log(f"휴지통으로 이동 완료: {moved}개, 건너뜀 {count - moved}개. 로컬 파일은 그대로 있습니다")
+    log(f"휴지통으로 이동 완료: {moved}개, 건너뜀 {count - moved}개. 이 PC의 백업 파일은 그대로 있습니다")
     return plans

@@ -45,7 +45,7 @@ function when(iso) {
 }
 const duration = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`);
 
-// ---- 현황 ----
+// ---- 확인할 일·단계별 상태·백업 현황 ----
 const number = (n) => (n ?? 0).toLocaleString();
 function size(bytes) {
   if (!bytes) return "0 B";
@@ -62,7 +62,7 @@ function dataTable(d) {
     ["대화 텍스트", `방 ${number(d.rooms)}개 · 메시지 ${number(d.messages)}건`, size(d.textBytes), span],
     ["사진", `${number(d.photo.count)}개`, size(d.photo.bytes), ""],
     ["동영상", `${number(d.video.count)}개`, size(d.video.bytes), ""],
-    ["첨부 파일", `${number(d.file.count)}개`, size(d.file.bytes), ""],
+    ["파일", `${number(d.file.count)}개`, size(d.file.bytes), ""],
   ];
   const total = d.textBytes + d.photo.bytes + d.video.bytes + d.file.bytes;
   const local = d.localRooms ? ` 방 ${number(d.localRooms)}개는 톡클라우드에 없는 방(PC 전용)이라 사진·첨부가 없습니다.` : "";
@@ -72,37 +72,14 @@ function dataTable(d) {
       h("tbody", {}, rows.map(([name, count, bytes, note]) => h("tr", {},
         h("th", { scope: "row" }, name, note ? h("span", { class: "muted note", text: note }) : null), h("td", { text: count }), h("td", { class: "num", text: bytes })))),
       h("tfoot", {}, h("tr", {}, h("th", { scope: "row", text: "합계" }), h("td"), h("td", { class: "num", text: size(total) })))),
-    h("p", { class: "muted", text: `이 PC의 백업 폴더에 실제로 저장된 것만 셉니다. 사진과 동영상은 파일 확장자로 나눕니다.${local}` }));
-}
-
-// 작업별 상태는 아래 작업 탭과 같은 이름·순서로 짧게 보인다. 항목: [글자, 주의 표시]
-const ago = (iso) => { const [date, time] = when(iso); return time ? `${date} ${time.slice(time.indexOf("("))}` : date; };
-function statusGroups(s, d) {
-  const changedAt = [d.lastBackupAt, s.syncAt].filter(Boolean).sort().pop();
-  const v = s.verify;
-  return [
-    ["export", [[`마지막 완료 ${ago(s.coveredThrough)}`], ...(s.lastRun && s.lastRun.stopped ? [["지난 실행은 중간에 멈춤"]] : []),
-      ...(s.lastRun && s.lastRun.failed ? [[`지난 실행에서 내보내지 못한 방 ${s.lastRun.failed}개 — ‘지난 실행 구간’으로 다시 실행`, true]] : []), ...(s.pendingExports ? [[`저장 대기 ${s.pendingExports}개`, true]] : [])]],
-    ["cloud_backup", [[`방 목록 수집 ${ago(s.snapshotAt)}`], [`첨부 받기 ${ago(s.syncAt)}`]]],
-    ["cloud_trash", [[`휴지통으로 옮김 ${d.computing ? "집계 중" : `${number(d.trashed)}개`}`]]],
-    ["check", [[`마지막 검증 ${ago(s.verifiedAt)}`], ...(v ? [[`일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}`, v.suspect > 0]] : []),
-      ...(s.verifiedAt && changedAt && changedAt > s.verifiedAt ? [["검증 뒤 백업이 바뀜 — 다시 검증", true]] : [])]],
-  ];
-}
-
-function tasksTable(s, d) {
-  const titles = Object.fromEntries(meta.groups.map((g) => [g.id, g.title]));
-  return h("table", { class: "data" }, h("tbody", {}, statusGroups(s, d).map(([group, items]) => h("tr", {},
-    h("th", { scope: "row" }, h("button", { type: "button", class: "link", text: titles[group], title: "이 작업으로 이동",
-      onclick: () => { selectTab(group); $("h-work").scrollIntoView({ behavior: "smooth" }); } })),
-    h("td", {}, items.map(([text, alert]) => h("div", { class: alert ? "alert" : "", text })))))));
+    h("p", { class: "muted", text: `이 PC의 백업 폴더에 실제로 저장된 것만 셉니다. ${local}` }));
 }
 
 function roomsTable(data) {
   if (data.computing) return h("p", { class: "muted", text: "방별 백업 현황을 불러오는 중입니다…" });
   if (!data.roomDetails.length) return h("p", { class: "muted", text: "백업된 방이 없습니다." });
   return h("table", { class: "data room-data" },
-    h("caption", { class: "muted", text: "백업 기록 기준 · 첨부에는 사진과 동영상이 포함됩니다." }),
+    h("caption", { class: "muted", text: "첨부에는 사진·동영상이 포함됩니다." }),
     h("thead", {}, h("tr", {}, ["방", "메시지", "첨부"].map((label, i) => h("th", { scope: "col", class: i ? "num" : "", text: label })))),
     h("tbody", {}, data.roomDetails.map((room) => h("tr", {},
       h("th", { scope: "row", title: room.folder }, room.title,
@@ -111,8 +88,6 @@ function roomsTable(data) {
       h("td", { class: "num", text: `${number(room.attachments)}개` })))));
 }
 
-const STATUS_TABS = [["data", "백업된 데이터"], ["rooms", "방별 백업"], ["tasks", "작업별 상태"]];
-let statusTab = "data", statusInput = null, lastStatus = "";
 function updateRoomOptions(select, rooms, placeholder) {
   const selected = select.value;
   const options = JSON.stringify(rooms.map(({ id, title }) => [id, title]));
@@ -137,26 +112,71 @@ function pendingBox(status) {
     h("p", { text: "‘대화 내보내기’를 다시 실행해 끝까지 마치면 함께 저장됩니다." }), button);
 }
 
-function renderStatus(s, d) {
-  if (s) statusInput = [s, d];
-  if (!statusInput) return;
-  const key = JSON.stringify([statusInput, statusTab]);
+const ago = (iso) => { const [date, time] = when(iso); return time ? `${date} ${time.slice(time.indexOf("("))}` : date; };
+// 백업 단계마다 마지막으로 한 때를 읽는 곳
+const LAST_DONE = { snapshot: (s) => s.snapshotAt, backup: (s) => s.coveredThrough, download: (s) => s.syncAt, verify: (s) => s.verifiedAt };
+let lastStatus = "";
+
+function goStep(id) {
+  selectTab(meta.features.find((f) => f.id === id).group);
+  $(`step-${id}`).scrollIntoView({ behavior: "smooth" });
+}
+
+function retryLastRange() {
+  goStep("backup");
+  const button = document.querySelector(".last-range button");
+  if (button) button.click();
+}
+
+const todo = (text, label, onclick) => h("div", { class: "callout callout--warn todo" }, h("span", { text }),
+  label ? h("button", { type: "button", class: "btn btn--ghost btn--small", text: label, onclick }) : null);
+
+function todoItems(status, data) {
+  const items = status.pendingExports ? [pendingBox(status)] : [];
+  if (!data.computing && !data.roomDetails.length) items.push(todo("아직 백업이 없습니다. 아래 백업을 1번부터 차례로 실행하세요. 첫 대화 내보내기는 ‘더 많은 설정’의 ‘처리할 최대 방 수’를 3~5로 두고 시험해 보세요."));
+  const last = status.lastRun;
+  if (last && (last.failed || last.stopped)) items.push(todo(last.failed ? `지난 대화 내보내기에서 방 ${number(last.failed)}개를 내보내지 못했습니다.` : "지난 대화 내보내기가 중간에 멈췄습니다.", "같은 구간 다시 고르기", retryLastRange));
+  const changedAt = [data.lastBackupAt, status.syncAt].filter(Boolean).sort().pop();
+  if (status.verifiedAt && changedAt && changedAt > status.verifiedAt) items.push(todo("검증한 뒤에 백업이 바뀌었습니다.", "백업 검증으로 가기", () => goStep("verify")));
+  else if (status.verify && status.verify.suspect) items.push(todo(`검증에서 의심 방이 ${number(status.verify.suspect)}개 나왔습니다.`, "결과 보기", () => goStep("verify")));
+  return items;
+}
+
+function verifyResult(status) {
+  const v = status.verify;
+  if (!v) return [];
+  const rooms = v.suspectRooms || [];
+  return [
+    h("p", { class: v.suspect ? "alert" : "", text: `마지막 결과: 일치 ${number(v.ok)} · 의심 ${number(v.suspect)} · 판정 불가 ${number(v.undecidable)}` }),
+    rooms.length ? h("details", {}, h("summary", { text: `의심 방 ${number(rooms.length)}개와 이유` }),
+      h("ul", {}, rooms.map((r) => h("li", {}, h("b", { text: r.title }), h("ul", {}, r.reasons.map((text) => h("li", { text }))))))) : null,
+    h("button", { type: "button", class: "btn btn--ghost btn--small", text: "보고서 열기", onclick: async () => {
+      try { await api("/api/open", { target: "report" }); } catch (e) { alert(e.message); }
+    } }),
+  ];
+}
+
+// 다시 그려도 펼쳐 둔 목록은 펼친 채로 둔다
+function refill(box, ...kids) {
+  const open = [...box.querySelectorAll("details")].map((d) => d.open);
+  box.replaceChildren(...kids.flat().filter(Boolean));
+  box.querySelectorAll("details").forEach((d, i) => { d.open = !!open[i]; });
+}
+
+function renderStatus(status, data) {
+  const key = JSON.stringify([status, data]);
   if (key === lastStatus) return; // 바뀐 것이 없으면 다시 그리지 않는다(누르고 있는 버튼이 풀리지 않게)
   lastStatus = key;
-  const [status, data] = statusInput;
-  if (!data.computing) {
-    const rooms = data.roomDetails.filter((room) => room.attachments);
-    const allowed = rooms.filter(({ id }) => meta.cleanupRooms.includes(id));
-    updateRoomOptions($("suggest-room"), rooms, "모든 방");
-    updateRoomOptions($("cleanup-room"), allowed, allowed.length ? "방을 고르세요" : "허용된 방이 없습니다");
-  }
-  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "현황" }, STATUS_TABS.map(([id, title]) => h("button", {
-    type: "button", class: "tab", role: "tab", "aria-selected": id === statusTab, text: title, onclick: () => { statusTab = id; renderStatus(); } })));
-  const panel = statusTab === "data" ? dataTable(data) : statusTab === "rooms" ? roomsTable(data) : tasksTable(status, data);
-  $("status").replaceChildren(
-    ...(status.pendingExports ? [pendingBox(status)] : []),
-    ...(statusTab === "data" && data.roomDetails?.length === 0 ? [h("div", { class: "callout", text: "아직 백업이 없습니다. ‘대화 내보내기’에서 ‘처리할 최대 방 수’를 3~5로 줄여 먼저 시험해 보세요." })] : []),
-    bar, h("div", { class: "card panel", role: "tabpanel" }, panel));
+  if (!data.computing) updateRoomOptions($("cleanup-room"), data.roomDetails.filter((room) => room.attachments), "모든 방");
+  const items = todoItems(status, data);
+  $("todo").hidden = !items.length;
+  $("todo-list").replaceChildren(...items);
+  for (const [id, read] of Object.entries(LAST_DONE)) $(`last-${id}`).textContent = read(status) ? ago(read(status)) : "아직 안 함";
+  refill($("verify-result"), verifyResult(status));
+  $("trashed-count").hidden = !data.trashed;
+  $("trashed-count").textContent = `지금까지 휴지통으로 옮긴 파일 ${number(data.trashed)}개`;
+  refill($("status"), h("div", { class: "card" }, dataTable(data),
+    data.computing || !data.roomDetails.length ? null : h("details", { class: "rooms" }, h("summary", { text: `방별 백업 (${number(data.roomDetails.length)}개)` }), roomsTable(data))));
 }
 
 // '지난 실행 구간' 빠른 선택: 지난 실행이 내려가려던 구간을 그대로 다시 실행한다(중간에 멈췄어도 처음 정한 구간).
@@ -176,21 +196,21 @@ function renderLastRange(status) {
 }
 
 // ---- 기능 목록 ----
-function field(feature, o, planned) {
+function field(feature, o) {
   const id = `${feature.id}-${o.key}`;
   const radios = o.kind === "choice" && o.choices.length <= 4;
   let control;
-  if (o.kind === "flag") control = choice(h("input", { type: "checkbox", id, checked: o.default === true, disabled: planned }), o.label, o.warn);
+  if (o.kind === "flag") control = choice(h("input", { type: "checkbox", id, checked: o.default === true }), o.label, o.warn);
   else if (radios) {
     control = h("div", { class: "choices", id, role: "radiogroup" }, o.choices.map((c, i) =>
-      choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default, disabled: planned }), c.label)));
+      choice(h("input", { type: "radio", name: id, id: `${id}-${i}`, value: c.value, checked: c.value === o.default }), c.label)));
   } else if (o.kind === "choice" || o.kind === "room") {
     const options = o.kind === "room" ? [{ value: "", label: feature.approve ? "방을 고르세요" : "모든 방" }] : o.choices;
-    control = h("select", { id, disabled: planned }, options.map((c) => h("option", { value: c.value, text: c.label, selected: c.value === o.default })));
-  } else if (o.kind === "date" || o.kind === "time") control = h("input", { type: o.kind, id, disabled: planned });
-  else control = h("input", { type: "number", id, min: o.min, max: o.max, step: o.kind === "float" ? "any" : "1", inputmode: "decimal", value: o.default, disabled: planned });
+    control = h("select", { id }, options.map((c) => h("option", { value: c.value, text: c.label, selected: c.value === o.default })));
+  } else if (o.kind === "date") control = h("input", { type: o.kind, id });
+  else control = h("input", { type: "number", id, min: o.min, max: o.max, step: o.kind === "float" ? "any" : "1", inputmode: "decimal", value: o.default });
   const label = o.kind === "flag" ? null : radios ? h("span", { class: "label", text: o.label }) : h("label", { for: id, text: o.label });
-  const presets = o.presets.length ? h("div", { class: "presets" }, o.presets.map((p) => h("button", { type: "button", class: "btn btn--ghost btn--small", text: `최근 ${p.label}`, disabled: planned,
+  const presets = o.presets.length ? h("div", { class: "presets" }, o.presets.map((p) => h("button", { type: "button", class: "btn btn--ghost btn--small", text: `최근 ${p.label}`,
     onclick: () => { const d = new Date(Date.now() - p.days * 86400000); control.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; } }))) : null;
   // '지난 실행 구간'은 날짜 칸이 숨겨져 있어도 보이도록 범위를 고르는 설정의 선택지 위에 둔다
   const ranged = feature.options.find((x) => x.lastRange && x.showWhen.key === o.key);
@@ -210,19 +230,20 @@ function readValues(feature) {
   return values;
 }
 
-function suggestionsView(data) {
-  if (!data.count) return h("p", { text: "조건에 맞는 정리 후보가 없습니다." });
+function suggestionsView(data, chooseRoom) {
+  if (!data.count) return h("p", { text: "조건에 맞는 첨부가 없습니다." });
   const download = h("button", { type: "button", class: "btn btn--ghost", text: "후보 목록 CSV 저장", onclick: () => {
     const url = URL.createObjectURL(new Blob(["\uFEFF", data.csv], { type: "text/csv;charset=utf-8" }));
     h("a", { href: url, download: "kakaotalk-cleanup-candidates.csv" }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } });
-  return h("div", {}, h("p", { text: `방 ${number(data.rooms.length)}개 · 후보 ${number(data.count)}개 · ${size(data.bytes)}` }),
+  return h("div", { class: "cleanup-review" }, h("p", { text: `방 ${number(data.rooms.length)}개 · 후보 ${number(data.count)}개 · ${size(data.bytes)}` }),
     h("table", { class: "data room-data" },
       h("thead", {}, h("tr", {}, ["방", "후보", "용량"].map((label, i) => h("th", { scope: "col", class: i ? "num" : "", text: label })))),
-      h("tbody", {}, data.rooms.map((room) => h("tr", {}, h("th", { scope: "row", title: room.id, text: room.title }),
+      h("tbody", {}, data.rooms.map((room) => h("tr", {},
+        h("th", { scope: "row", title: room.id }, chooseRoom ? h("button", { type: "button", class: "link", text: room.title, onclick: () => chooseRoom(room.id) }) : room.title),
         h("td", { class: "num", text: `${number(room.count)}개` }), h("td", { class: "num", text: size(room.bytes) }))))),
-    h("div", { class: "feature-actions" }, download));
+    download);
 }
 
 function cleanupView(feature, data, result, error) {
@@ -242,34 +263,55 @@ function cleanupView(feature, data, result, error) {
       }
     } }) : null;
   return h("div", { class: "cleanup-review" },
-    h("p", { text: candidates.length ? `${room} · 후보 ${number(candidates.length)}개 · ${size(candidates.reduce((sum, c) => sum + c.bytes, 0))}` : "검증을 통과한 후보가 없습니다." }),
+    h("p", { text: candidates.length ? `‘${room}’에서 휴지통으로 옮길 파일 ${number(candidates.length)}개 · ${size(candidates.reduce((sum, c) => sum + c.bytes, 0))}` : "검증을 통과해 옮길 수 있는 파일이 없습니다." }),
     candidates.length ? h("table", { class: "data room-data" },
       h("thead", {}, h("tr", {}, h("th", { scope: "col", text: "백업 파일명" }), h("th", { scope: "col", class: "num", text: "용량" }))),
       h("tbody", {}, candidates.map((c) => h("tr", {}, h("th", { scope: "row" }, c.name, h("span", { class: "muted note", text: c.kind })),
         h("td", { class: "num", text: size(c.bytes) }))))) : null,
     skipped.length ? h("details", {}, h("summary", { text: `후보에서 제외된 항목 ${number(skipped.length)}개` }),
       h("ul", {}, skipped.map((text) => h("li", { text })))) : null,
-    move ? h("p", { class: "muted", text: "승인하면 Chrome이 열립니다. 필요하면 톡클라우드에 로그인하세요. 이 PC의 백업 파일은 그대로 남습니다." }) : null,
+    move ? h("p", { class: "muted", text: "승인하면 Chrome이 열립니다. 필요하면 톡클라우드에 로그인하세요. 이 PC의 백업 파일은 그대로 남습니다. 사용 용량은 톡클라우드 휴지통에서 영구 삭제해야 줄어듭니다." }) : null,
     move);
 }
 
-function featureRow(f) {
-  const planned = f.status !== "ready";
+const featureHead = (f, ...extra) => h("div", { class: "feature-head" }, h("h3", { text: f.title }), extra, f.tags.map(tag));
+
+function featureRow(f, step) {
+  const head = (...extra) => h("div", { class: "feature-head" }, step ? h("span", { class: "step-no", text: step }) : null, h("h3", { text: f.title }), extra, f.tags.map(tag));
+  if (f.status !== "ready") return h("article", { class: "feature feature--planned" },
+    head(h("span", { class: "tag", text: "준비 중" })), h("p", { class: "muted", text: f.summary }));
   const preview = f.preview;
-  const result = preview ? h("div", { "aria-live": "polite" }) : null;
+  const result = preview ? h("div", { class: "cleanup-review", "aria-live": "polite" }) : null;
   let previewRequest = 0;
-  const fields = (list) => h("div", { class: "fields" }, list.map((o) => field(f, o, planned)));
-  const primary = planned ? f.options : f.options.filter((o) => o.primary);
-  const more = planned ? [] : f.options.filter((o) => !o.primary);
+  const fields = (list) => h("div", { class: "fields" }, list.map((o) => field(f, o)));
+  const primary = f.options.filter((o) => o.primary);
+  const more = f.options.filter((o) => !o.primary);
   const error = h("span", { class: "error", role: "alert" });
-  const confirm = f.notice.length && !planned ? h("input", { type: "checkbox", id: `${f.id}-confirm` }) : null;
+  const confirm = f.notice.length ? h("input", { type: "checkbox", id: `${f.id}-confirm` }) : null;
   const wire = (root) => { // '이 값을 골랐을 때만 보이는' 설정을 고른 값에 맞춰 보이거나 숨긴다
     for (const o of f.options.filter((x) => x.showWhen)) {
       const controller = root.querySelector(`#${f.id}-${o.showWhen.key}`), target = root.querySelector(`#${f.id}-${o.key}-field`);
       controller.addEventListener("change", () => { target.hidden = controller.querySelector("input:checked").value !== o.showWhen.value; });
     }
   };
-  const run = h("button", { type: "button", class: "btn", "data-run": f.id, disabled: planned, text: planned ? "준비 중" : preview ? "후보 찾기" : "실행", onclick: async () => {
+  // 방 하나를 골랐으면 옮길 파일까지 이어서 확인하고, 아니면 무엇을 해야 옮길 수 있는지 알린다
+  const search = async (request) => {
+    const values = readValues(f);
+    const data = await api(preview, values);
+    if (request !== previewRequest) return;
+    const move = h("div", { class: "cleanup-review" });
+    const chooseRoom = values.room ? null : (id) => { $(`${f.id}-room`).value = id; run.click(); };
+    result.replaceChildren(suggestionsView(data, chooseRoom), move);
+    if (!data.count) return;
+    if (!values.room) move.append(h("p", { class: "muted", text: "휴지통으로 옮기려면 위 표에서 방 이름을 누르세요." }));
+    else if (!meta.cleanupRooms.includes(values.room)) move.append(h("p", { text: `이 방은 휴지통 이동을 허용하지 않았습니다. 옮기려면 config.local.toml의 [cleanup] allow에 방 ID ${values.room}를 적고 새로고침하세요.` }));
+    else {
+      move.textContent = "옮길 파일을 확인하는 중입니다…";
+      const review = await api(f.review, values);
+      if (request === previewRequest) move.replaceChildren(cleanupView(f, review, result, error));
+    }
+  };
+  const run = h("button", { type: "button", class: "btn", "data-run": f.id, text: preview ? "후보 찾기" : "실행", onclick: async () => {
     error.textContent = "";
     if (preview) {
       const request = ++previewRequest;
@@ -277,11 +319,8 @@ function featureRow(f) {
       run.dataset.busy = "true";
       run.disabled = true;
       try {
-        const data = await api(preview, readValues(f));
-        if (request === previewRequest) {
-          result.replaceChildren(f.approve ? cleanupView(f, data, result, error) : suggestionsView(data));
-          render();
-        }
+        await search(request);
+        render();
       } catch (e) {
         if (request === previewRequest) {
           result.replaceChildren();
@@ -298,12 +337,14 @@ function featureRow(f) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) { error.textContent = e.message; }
   } });
-  const article = h("article", { class: `feature${planned ? " feature--planned" : ""}` },
-    h("div", { class: "feature-head" }, h("h3", { text: f.title }), planned ? h("span", { class: "tag", text: "준비 중" }) : null, f.tags.map(tag)),
-    h("p", { class: "muted", text: planned && f.plannedNote ? `${f.summary} ${f.plannedNote}` : f.summary }),
-    confirm ? callout(f.notice, "시작 전 준비와 주의") : null,
+  const article = h("article", { class: "feature", id: `step-${f.id}` },
+    head(),
+    h("p", { class: "muted", text: f.summary }),
+    f.id === "verify" ? h("div", { id: "verify-result", class: "cleanup-review" }) : null,
+    f.id === "cleanup" ? h("p", { id: "trashed-count", class: "muted", hidden: true }) : null,
     primary.length ? fields(primary) : null,
     more.length ? h("details", {}, h("summary", { text: "더 많은 설정" }), fields(more)) : null,
+    confirm ? callout(f.notice, "시작 전 준비와 주의") : null,
     confirm ? choice(confirm, "위 준비·주의사항을 읽었고 진행합니다") : null,
     h("div", { class: "feature-actions" }, run, error), result);
   if (preview) article.addEventListener("change", () => {
@@ -341,11 +382,14 @@ function renderFeatures() {
   }))));
   $("panels").replaceChildren(...meta.groups.map((g) => {
     const items = meta.features.filter((f) => f.group === g.id);
-    const planned = items.filter((f) => f.status !== "ready");
+    const ready = items.filter((f) => f.status === "ready");
+    // 단계가 있는 탭은 맨 위에 전체 순서와 마지막으로 한 때를 보인다
+    const index = g.steps ? h("ol", { class: "step-index" }, ready.map((f) => h("li", {},
+      h("button", { type: "button", class: "link", text: f.title, onclick: () => goStep(f.id) }), h("span", { class: "muted", id: `last-${f.id}` })))) : null;
     return h("div", { class: "card panel", role: "tabpanel", id: `panel-${g.id}`, "aria-labelledby": `tab-${g.id}`, hidden: true },
-      items.filter((f) => f.status === "ready").map(featureRow),
-      planned.length ? h("p", { class: "panel-sub", text: "준비 중인 기능" }) : null,
-      planned.map(featureRow));
+      index,
+      ready.map((f, i) => featureRow(f, g.steps ? i + 1 : 0)),
+      items.filter((f) => f.status !== "ready").map((f) => featureRow(f, 0)));
   }));
   selectTab(ids.includes(location.hash.slice(1)) ? location.hash.slice(1) : ids[0]);
 }
@@ -401,7 +445,7 @@ function downloadProgress(p, done) {
   if (d.total === null) return done ? ["", ""] : ["톡클라우드 목록을 불러오는 중입니다.", ""];
   const targets = `방별 첨부 목록 ${number(d.checked)} / ${number(d.total)}개 확인`;
   const stats = `${d.dryRun ? "받을 항목" : "받음"} ${number(d.downloaded)}개 (${size(d.bytes)}) · 실패 ${number(d.failed)}건`;
-  const room = d.room ? `${d.room} · ${d.kind === "FILE" ? "첨부 파일" : "사진·동영상"}` : "";
+  const room = d.room ? `${d.room} · ${d.kind === "FILE" ? "파일" : "사진·동영상"}` : "";
   const detail = done ? d.stopReason : p.state === "finished" && !d.stopReason ? "기본 검증 중입니다." : d.stopReason || room;
   return [`${targets}\n${stats}`, detail];
 }
@@ -432,7 +476,7 @@ function renderJob() {
   document.title = done ? "KakaoTalk Archive" : `(실행 중) ${job.title}`;
   ui.elapsed.textContent = `경과 ${duration(job.elapsed)}`;
   ui.warning.hidden = done || !screen;
-  ui.warning.textContent = `지금은 PC를 쓰지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요(멈춤 키 ${meta.stopKey} 제외).`;
+  ui.warning.textContent = `지금은 PC를 쓰지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요.`;
   const download = job.feature === "download" && p.download;
   const lines = done ? phaseLines(p) : [];
   const [stats, detail] = download ? downloadProgress(p, done)
@@ -503,6 +547,13 @@ $("quit").addEventListener("click", async () => {
   if (!confirm("종료할까요? 검은 창도 함께 닫힙니다.")) return;
   try { await api("/api/quit", {}); } catch (e) { if (!e.offline) return alert(e.message); }
   $("offline").hidden = false; // 종료되어 연결이 끊긴 것이 정상이다
+});
+
+// 면책 안내는 [확인했습니다]를 누른 뒤부터 한 줄로 접어 둔다
+$("disclaimer").open = !localStorage.getItem("disclaimerRead");
+$("disclaimer-ok").addEventListener("click", () => {
+  localStorage.setItem("disclaimerRead", "1");
+  $("disclaimer").open = false;
 });
 
 (async () => {

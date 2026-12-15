@@ -65,7 +65,7 @@ def _build_parser() -> argparse.ArgumentParser:
     snap.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     snap.add_argument("--limit", type=int, help="파일명을 모을 최대 방 수(시험용)")
     snap.add_argument("--headed", action="store_true", help=HEADED_HELP)
-    dl = sub.add_parser("download", help="톡클라우드의 첨부 파일·사진·동영상을 방 폴더로 받는다(읽기 전용)")
+    dl = sub.add_parser("download", help="톡클라우드의 첨부(파일·사진·동영상)를 방 폴더로 받는다(읽기 전용)")
     dl.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     dl.add_argument("--room", action="append", help="이 방 ID만 받는다(여러 번 지정 가능)")
     dl.add_argument("--limit-rooms", type=int, help="받을 최대 방 수(시험용)")
@@ -85,12 +85,14 @@ def _build_parser() -> argparse.ArgumentParser:
     sug.add_argument("--older-than", type=_date, metavar="YYYY-MM-DD", help="이 날짜보다 먼저 올라온 항목만")
     sug.add_argument("--min-mb", type=float, default=0, help="이 크기(MB) 이상인 항목만")
     sug.add_argument("--out", type=Path, help="후보를 cleanup --list에 쓸 CSV로 저장한다(이미 있는 파일은 덮어쓰지 않음)")
-    clean = sub.add_parser("cleanup", help="로컬에 검증된 톡클라우드 항목을 지정한 방이나 목록에서 휴지통으로 옮긴다(기본 dry-run)")
+    clean = sub.add_parser("cleanup", help="이 PC에 백업이 확인된 톡클라우드 항목을 지정한 방이나 목록에서 휴지통으로 옮긴다(기본 dry-run)")
     target = clean.add_mutually_exclusive_group(required=True)
     target.add_argument("--room", help="정리할 방 ID(설정의 [cleanup] allow에 있어야 함)")
     target.add_argument("--list", type=Path, help="정리할 항목 목록 CSV(열: 방 ID, 백업 파일명). 목록의 방은 모두 [cleanup] allow에 있어야 함")
     clean.add_argument("--kind", choices=tuple(KINDS), default="all", help="정리할 종류(기본 all)")
     clean.add_argument("--limit", type=int, default=0, help="후보를 오래된 순으로 이 개수까지만(시험용, 0=제한 없음)")
+    clean.add_argument("--older-than", type=_date, metavar="YYYY-MM-DD", help="이 날짜보다 먼저 올라온 항목만(--room과 함께)")
+    clean.add_argument("--min-mb", type=float, default=0, help="이 크기(MB) 이상인 항목만(--room과 함께)")
     clean.add_argument("--approve", metavar="토큰", help="dry-run이 보여 준 승인 토큰. 있어야만 실제로 휴지통으로 옮긴다")
     clean.add_argument("--profile", type=Path, default=Path(".browser-profile"))
     clean.add_argument("--headed", action="store_true", help=HEADED_HELP)
@@ -118,11 +120,12 @@ def _snapshot(args) -> int:
 
 def _verify(args) -> int:
     from .jsonio import write_json, write_text
-    from .verify import SUMMARY_FILE, SUSPECT, markdown, summary, summary_line, verify_archive
+    from .verify import SUMMARY_FILE, SUSPECT, markdown, summary, summary_line, suspect_rooms, verify_archive
 
     report = markdown(results := verify_archive(args.archive, args.hash), args.hash)
     write_text(args.archive / "verify.md", report)
-    write_json(args.archive / SUMMARY_FILE, summary(results))
+    suspects = suspect_rooms(results)
+    write_json(args.archive / SUMMARY_FILE, summary(results) | ({"suspectRooms": suspects} if suspects else {}))
     print(summary_line(results) + f"\n자세한 내용: {args.archive / 'verify.md'}")  # 방별 내용은 파일에만 쓴다
     return EXIT_PROBLEM if any(r.status == SUSPECT for r in results) else EXIT_OK
 
@@ -156,7 +159,7 @@ def _suggest(args) -> int:
 
     items = suggest(args.archive, KINDS[args.kind], set(args.room or ()), args.older_than, int(args.min_mb * 1e6))
     rooms = room_totals(items)
-    print(f"후보 {len(items)}개, {sum(s.size for s in items) / 1e9:.2f} GB, 방 {len(rooms)}개 (로컬 백업 기록 기준)")
+    print(f"후보 {len(items)}개, {sum(s.size for s in items) / 1e9:.2f} GB, 방 {len(rooms)}개 (이 PC의 백업 기록 기준)")
     for room_id, title, count, size in rooms[:SUGGEST_ROOMS]:
         print(f"  {size / 1e9:8.2f} GB  {count:6}개  {room_id}  {title}")
     if len(rooms) > SUGGEST_ROOMS:
@@ -172,8 +175,13 @@ def _cleanup(args, policy: Policy) -> int:
     from .cleanup import run_cleanup, run_cleanup_list  # Playwright는 승인 후 실행에서만 쓰인다
 
     kinds = KINDS[args.kind]
-    run, target = (run_cleanup_list, args.list) if args.list else (run_cleanup, args.room)
-    result = asyncio.run(run(args.profile, args.archive, target, policy, kinds, args.limit, args.approve, args.headed))
+    if args.list:
+        if args.older_than or args.min_mb:
+            raise CloudError("--older-than·--min-mb는 --room과 함께 씁니다. 목록은 CSV에서 줄을 지워 거르세요")
+        result = asyncio.run(run_cleanup_list(args.profile, args.archive, args.list, policy, kinds, args.limit, args.approve, args.headed))
+    else:
+        result = asyncio.run(run_cleanup(args.profile, args.archive, args.room, policy, kinds, args.limit, args.approve, args.headed,
+                                         older_than=args.older_than, min_bytes=int(args.min_mb * 1e6)))
     skipped = [line for plan in (result if args.list else [result]) for line in plan.skipped]
     for line in skipped[:30]:
         print("  후보 제외:", line)

@@ -13,17 +13,13 @@ READY, PLANNED = "ready", "planned"
 SUGGEST_PATH = "/api/suggest"
 CLEANUP_PREVIEW_PATH = "/api/cleanup/preview"
 CLEANUP_APPROVE_PATH = "/api/cleanup/approve"
-# 화면의 탭. (id, 탭 이름)
+# 화면의 탭. (id, 탭 이름, 안의 기능이 차례대로 하는 단계인가)
 GROUPS = (
-    ("export", "대화 내보내기"),
-    ("cloud_backup", "첨부파일 백업"),
-    ("cloud_trash", "첨부파일 삭제"),
-    ("check", "검증하기"),
+    ("backup", "백업", True),
+    ("cleanup", "용량 정리", False),
 )
 
-TAG_READONLY = "읽기 전용"
 TAG_SCREEN = "카카오톡 화면 조작"
-TAG_CLOUD = "톡클라우드 접속"
 
 WARN_TAGS = {TAG_SCREEN}  # 화면에서 강조해 보여 줄 태그
 NOTICE_SCREEN = (
@@ -31,7 +27,6 @@ NOTICE_SCREEN = (
     "열려 있는 대화방 창은 모두 닫아 두세요. 열려 있는 방은 작업 중 자동으로 닫히며 입력 중이던 내용이 사라질 수 있습니다.",
     "내보내는 동안 컴퓨터를 사용하지 마세요. 마우스·키보드를 건드리지 말고 절전을 꺼 두세요.",
     "진행되는 동안 휴대폰이나 다른 기기에서 대화를 읽거나 보내지 마세요. 목록 순서와 안읽음 상태가 바뀌어 방을 놓칠 수 있습니다.",
-    "방을 열면 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 안읽음을 남기려면 '안읽은 방도 읽어서 백업'을 해제하세요.",
     f"멈추려면 {STOP_KEY} 키(또는 [멈추기])를 누르세요. 처리 중이던 방까지 저장하고 멈춥니다.",
 )
 
@@ -47,7 +42,7 @@ class Choice:
 class Option:
     key: str
     label: str
-    kind: str  # flag(체크) / int / float / choice / date / room / time
+    kind: str  # flag(체크) / int / float / choice / date / room
     flag: str = ""  # flag·int·float·date가 명령에 붙는 옵션 이름
     help: str = ""
     default: object = None
@@ -78,17 +73,18 @@ class Feature:
     verify_after: bool = False  # 정상으로 끝나면 이어서 기본 검증(verify, 해시 제외)을 자동 실행하는가
     graceful_stop: bool = False  # 멈추기가 "처리 중이던 방까지 마치고 저장"인가(아니면 바로 끝냄)
     needs_screen: bool = False  # 카카오톡 화면을 쓰는가(Windows 전용)
-    planned_note: str = ""
     preview: str = ""  # 작업을 시작하지 않고 화면에서 바로 결과를 받을 주소
+    review: str = ""  # 방 하나를 골랐을 때 옮길 파일을 검증해 보여 줄 주소
     approve: str = ""  # 후보를 검토한 뒤 승인할 주소
 
 
-def _headed() -> Option:
-    return Option("headed", "Chrome 창 보이기", "flag", "--headed", "로그인에 필요합니다. 창이 뜨면 로그인하세요.", True)
+LOGIN_HINT = "Chrome 창이 열리면 톡클라우드에 로그인하세요."
 
 
 FEATURES: tuple[Feature, ...] = (
-    Feature("backup", "export", "카카오톡 대화 내보내기", "카카오톡 PC 목록의 방을 위에서부터 차례로 열어 방별 폴더에 저장합니다.",
+    Feature("snapshot", "backup", "톡클라우드 목록 수집", f"대화를 방별로 정확히 나누기 위한 목록입니다. 대화를 내보내기 전에 실행하세요. {LOGIN_HINT}",
+            "snapshot", fixed_flags=("--headed",)),
+    Feature("backup", "backup", "카카오톡 대화 내보내기", "카카오톡 PC 목록의 방을 위에서부터 차례로 열어 방별 폴더에 저장합니다.",
             "run", tags=(TAG_SCREEN,), notice=NOTICE_SCREEN, fixed_flags=("--yes",), verify_after=True, graceful_stop=True, needs_screen=True,
             options=(
                 Option("scope", "무엇을 내보낼까요", "choice", default="latest", primary=True, choices=(
@@ -98,7 +94,7 @@ FEATURES: tuple[Feature, ...] = (
                 Option("since", "날짜", "date", "--since", "그 방의 대화는 처음부터 전부 저장합니다. 마지막 메시지가 이 날짜보다 오래된 방이 연달아 나오면 멈춥니다.",
                        primary=True, show_when=("scope", "since"), required=True, last_range=True, presets=(("1주일", 7), ("1개월", 30), ("3개월", 90), ("1년", 365))),
                 Option("read_unread", "안읽은 방도 읽어서 백업", "flag", "--read-unread", primary=True, warn="주의", default=True,
-                       help="읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 목록을 처리한 뒤 안읽음 탭의 방을 모두 열고, 도는 동안 다른 기기로 메시지를 읽지 마세요. 오래 걸릴 수 있습니다."),
+                       help="안읽은 방을 열면 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다. 해제하면 안읽은 방은 건너뜁니다."),
                 Option("pinned_rows", "맨 위에 고정한 방 수", "int", help="목록 맨 위에 고정(핀)한 방의 수. 값은 설정 파일에 저장됩니다.", default=0, minimum=0, maximum=100, primary=True, setting="pinned_rows"),
                 Option("save_mode", "내보낸 대화 저장 방식", "choice", default="merge", help="백업을 갱신하지 않으면 내보낸 파일은 백업 폴더의 _inbox에 남고, 다음 내보내기 때 함께 저장됩니다.", choices=(
                     Choice("merge", "기존 백업을 갱신하기 (기본값)"),
@@ -107,33 +103,23 @@ FEATURES: tuple[Feature, ...] = (
                 Option("max_minutes", "최대 실행 시간(분)", "float", "--max-minutes", "비워 두면 제한 없음", minimum=1, maximum=1440),
                 Option("debug", "디버그 모드", "flag", "--debug",
                        "중단되거나 선택 표시가 없을 때의 화면을 logs/에 저장합니다. 채팅 목록이 보이므로 공유할 때 주의하세요."))),
-    Feature("schedule", "export", "예약 실행", "정해진 시간에 자동으로 내보냅니다.", status=PLANNED,
-            tags=(TAG_SCREEN,), planned_note="구현 예정", options=(
-                Option("at", "시각", "time"),
-                Option("every", "반복", "choice", default="daily", choices=(Choice("daily", "매일"), Choice("weekly", "매주"))))),
-    Feature("snapshot", "cloud_backup", "톡클라우드 목록 수집", "톡클라우드의 방 목록과 첨부 파일명을 모읍니다(방 이름 매칭용).",
-            "snapshot", tags=(TAG_CLOUD,), options=(_headed(),)),
-    Feature("download", "cloud_backup", "첨부파일·사진·영상 받기", "방 폴더로 받습니다. 다시 실행하면 이어서 받습니다.",
-            "download", tags=(TAG_CLOUD,), fixed_flags=("--progress",), verify_after=True, options=(
-                _headed(),
-                Option("dry_run", "받지 않고 개수·용량만 세기", "flag", "--dry-run", "처음에는 켜서 받을 양을 확인하세요."),
+    Feature("download", "backup", "첨부 받기", f"파일·사진·동영상을 방 폴더로 받습니다. 다시 실행하면 이어서 받습니다. {LOGIN_HINT}",
+            "download", fixed_flags=("--progress", "--headed"), verify_after=True, options=(
+                Option("dry_run", "받지 않고 개수·용량만 세기", "flag", "--dry-run", "처음에는 켜서 받을 양을 확인하세요.", primary=True),
                 Option("full", "전체 확인", "flag", "--full", "바뀌지 않은 방도 모두 조회합니다. 오래 걸립니다."),
                 Option("max_items", "이번에 받을 최대 항목 수", "int", "--max-items", "비워 두면 제한 없음", minimum=1, maximum=10_000_000),
                 Option("max_gb", "이번에 받을 최대 용량(GB)", "float", "--max-gb", "비워 두면 제한 없음", minimum=0.1, maximum=100_000))),
-    Feature("cleanup", "cloud_trash", "톡클라우드 휴지통 정리", "로컬에 검증된 첨부만 휴지통으로 옮깁니다. 후보를 확인하고 승인한 뒤에만 옮깁니다.",
-            tags=(TAG_CLOUD,), preview=CLEANUP_PREVIEW_PATH, approve=CLEANUP_APPROVE_PATH, options=(
-                Option("room", "정리할 방", "room", primary=True, help="설정의 [cleanup] allow에 등록된 방만 표시됩니다."),
-                Option("kind", "종류", "choice", default="all", primary=True, choices=(Choice("all", "모두"), Choice("files", "첨부 파일"), Choice("media", "사진·동영상"))),
-                Option("limit", "최대 후보 수", "int", minimum=1, primary=True, help="비워 두면 조건에 맞는 항목을 모두 확인합니다."))),
-    Feature("suggest", "cloud_trash", "정리 후보 제안", "이 PC의 백업에서 조건에 맞는 후보를 찾고 목록을 CSV로 저장합니다.",
-            tags=(TAG_READONLY,), preview=SUGGEST_PATH, options=(
-        Option("room", "방", "room", primary=True),
-        Option("kind", "종류", "choice", default="all", primary=True, choices=(
-            Choice("all", "모두"), Choice("files", "첨부 파일"), Choice("media", "사진·동영상"))),
-        Option("older_than", "이 날짜보다 먼저 올라온 항목", "date", primary=True),
-        Option("min_mb", "최소 크기(MB)", "float", primary=True, minimum=0))),
-    Feature("verify", "check", "백업 검증", "방별로 일치·의심·판정 불가를 가려 백업 폴더의 verify.md에 씁니다. 기본 검증은 대화 내보내기·첨부 받기가 끝나면 자동으로 실행되며, 여기서는 직접 실행하거나 해시까지 정밀하게 검증합니다.", "verify", tags=(TAG_READONLY,), options=(
-        Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 검증에는 없는 정밀 검증입니다. 더 꼼꼼하지만 오래 걸립니다."),)),
+    Feature("verify", "backup", "백업 검증", "빠지거나 어긋난 항목을 찾아 백업 폴더의 verify.md에 적습니다. 대화 내보내기·첨부 받기가 끝나면 자동으로 실행됩니다.", "verify", options=(
+        Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 검증보다 꼼꼼하지만 오래 걸립니다.", primary=True),)),
+    Feature("schedule", "backup", "예약 실행", "정해진 시간에 자동으로 내보냅니다.", status=PLANNED),
+    Feature("cleanup", "cleanup", "톡클라우드 휴지통 정리",
+            "이 PC의 백업에서 조건에 맞는 첨부를 찾습니다. 찾은 목록은 CSV로 저장하거나, 방 하나를 골라 톡클라우드 휴지통으로 옮깁니다.",
+            preview=SUGGEST_PATH, review=CLEANUP_PREVIEW_PATH, approve=CLEANUP_APPROVE_PATH, options=(
+                Option("room", "방", "room", primary=True),
+                Option("kind", "종류", "choice", default="all", primary=True, choices=(Choice("all", "모두"), Choice("files", "파일"), Choice("media", "사진·동영상"))),
+                Option("older_than", "이 날짜보다 먼저 올라온 항목", "date", primary=True),
+                Option("min_mb", "최소 크기(MB)", "float", primary=True, minimum=0),
+                Option("limit", "한 번에 옮길 최대 개수", "int", minimum=1, help="비워 두면 조건에 맞는 항목을 모두 옮깁니다."))),
 )
 
 _BY_ID = {f.id: f for f in FEATURES}
@@ -222,8 +208,8 @@ def public_view(defaults: dict[str, object] | None = None) -> dict:
                 "presets": [{"label": n, "days": d} for n, d in o.presets], "lastRange": o.last_range,
                 "choices": [{"value": c.value, "label": c.label} for c in o.choices]}
 
-    return {"groups": [{"id": g, "title": t} for g, t in GROUPS],
+    return {"groups": [{"id": g, "title": t, "steps": s} for g, t, s in GROUPS],
             "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
-                          "notice": list(f.notice), "graceful": f.graceful_stop, "screen": f.needs_screen, "plannedNote": f.planned_note,
-                          "preview": f.preview, "approve": f.approve,
+                          "notice": list(f.notice), "graceful": f.graceful_stop, "screen": f.needs_screen,
+                          "preview": f.preview, "review": f.review, "approve": f.approve,
                           "options": [opt(o) for o in f.options]} for f in FEATURES]}

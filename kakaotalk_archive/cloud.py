@@ -76,7 +76,7 @@ async def open_session(profile: Path, headed: bool = False, log=print):
                 except Exception:  # 로그인 화면으로 이동하는 중
                     pass
                 if loop.time() > deadline:
-                    raise AuthError("톡클라우드에 로그인되어 있지 않습니다. `snapshot --headed`로 로그인한 뒤 다시 실행하세요")
+                    raise AuthError("톡클라우드에 로그인되어 있지 않습니다. 다시 실행해 열린 Chrome 창에서 로그인하세요(명령줄은 --headed)")
                 await asyncio.sleep(2)
             yield ctx, page
         finally:

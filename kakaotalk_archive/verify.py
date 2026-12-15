@@ -169,6 +169,11 @@ def summary(results: list[RoomResult]) -> dict[str, int]:
     return {"rooms": len(results), "ok": count[OK], "suspect": count[SUSPECT], "undecidable": count[UNDECIDABLE]}
 
 
+def suspect_rooms(results: list[RoomResult]) -> list[dict]:
+    """대시보드가 보여 주는 의심 방과 사유."""
+    return [{"title": r.title, "reasons": r.suspects} for r in results if r.status == SUSPECT]
+
+
 def summary_line(results: list[RoomResult]) -> str:
     n = summary(results)
     return f"방 {n['rooms']}개: 일치 {n['ok']}, 의심 {n['suspect']}, 판정 불가 {n['undecidable']}"
