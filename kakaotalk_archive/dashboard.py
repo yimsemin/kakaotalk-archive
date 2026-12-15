@@ -133,9 +133,29 @@ class StatsCache:
             self._busy = False
 
 
+def _filters(values: dict) -> tuple[tuple[str, ...], datetime | None, int, list[str]]:
+    """정리 조건을 (종류, 기준 날짜, 최소 바이트, cleanup 명령에 붙일 인자)로 바꾼다."""
+    from .cleanup import CLEANUP_KINDS
+
+    try:
+        kind = values.get("kind", "all")
+        kinds = CLEANUP_KINDS[kind]
+        raw_date = values.get("older_than", "")
+        older_than = datetime.strptime(raw_date, "%Y-%m-%d") if raw_date else None
+        min_mb = float(values.get("min_mb", 0))
+        if not math.isfinite(min_mb) or min_mb < 0:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise FeatureError("종류, 날짜와 최소 크기를 확인하세요.") from None
+    argv = ["--kind", kind, *(["--older-than", raw_date] if older_than else []), *(["--min-mb", str(min_mb)] if min_mb else [])]
+    return kinds, older_than, int(min_mb * 1e6), argv
+
+
 def open_folder(path: Path) -> None:
-    """파일 탐색기로 폴더를 연다."""
-    if sys.platform == "win32":
+    """파일 탐색기로 폴더를 연다. 검증 보고서(.md)는 Windows에 연결된 앱이 없을 수 있어 메모장으로 연다."""
+    if sys.platform == "win32" and path.suffix == ".md":
+        subprocess.Popen(["notepad.exe", str(path)])
+    elif sys.platform == "win32":
         os.startfile(path)
     else:
         subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=False)
@@ -164,10 +184,13 @@ class Dashboard:
         job = self.runner.snapshot()
         return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "job": job}
 
-    def open_archive(self) -> None:
+    def open_archive(self, report: bool = False) -> None:
         if not self.archive.is_dir():
             raise FeatureError("백업 폴더가 아직 없습니다. 먼저 대화를 내보내세요.")
-        self.opener(self.archive)  # 열 위치는 서버가 정한 백업 폴더뿐이다(화면이 경로를 정하지 못한다)
+        target = self.archive / "verify.md" if report else self.archive
+        if not target.exists():
+            raise FeatureError("검증 보고서가 아직 없습니다. 먼저 백업 검증을 실행하세요.")
+        self.opener(target)  # 여는 곳은 서버가 정한 백업 폴더와 검증 보고서뿐이다(화면이 경로를 정하지 못한다)
 
     def start_job(self, body: dict) -> None:
         feature = get_feature(str(body.get("feature", "")))
@@ -193,27 +216,19 @@ class Dashboard:
         if body.get("confirmed") is not True:
             raise FeatureError("저장하면 비는 구간을 확인하고 저장을 승인하세요.")
         base = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive)]
-        self.runner.start("save_pending", "보관한 대화 저장", [*base, "--config", str(self.config), "process"], False, [*base, "verify"])
+        self.runner.start("save_pending", "내보낸 파일 저장", [*base, "--config", str(self.config), "process"], False, [*base, "verify"])
 
     def suggest_attachments(self, values: dict) -> dict:
-        from .cleanup import CLEANUP_KINDS, CleanupError, room_totals, suggest, write_suggestions
+        from .cleanup import CleanupError, room_totals, suggest, write_suggestions
 
         if self.runner.running():
             raise JobBusy("백업이 바뀔 수 있어 실행 중인 작업이 끝난 뒤 후보를 찾을 수 있습니다.")
         room = values.get("room", "")
         if not isinstance(room, str) or (room and not re.fullmatch(r"[\w+=-]+", room)):
             raise FeatureError("방 선택을 확인하세요.")
+        kinds, older_than, min_bytes, _ = _filters(values)
         try:
-            selected = CLEANUP_KINDS[values.get("kind", "all")]
-            raw_date = values.get("older_than", "")
-            older_than = datetime.strptime(raw_date, "%Y-%m-%d") if raw_date else None
-            min_bytes = float(values.get("min_mb", 0)) * 1e6
-            if not math.isfinite(min_bytes) or min_bytes < 0:
-                raise ValueError
-        except (KeyError, TypeError, ValueError, OverflowError):
-            raise FeatureError("종류, 날짜와 최소 크기를 확인하세요.") from None
-        try:
-            items = suggest(self.archive, selected, {room} if room else None, older_than, int(min_bytes))
+            items = suggest(self.archive, kinds, {room} if room else None, older_than, min_bytes)
         except CleanupError as exc:
             raise FeatureError(str(exc)) from exc
         except (OSError, ValueError):
@@ -224,7 +239,7 @@ class Dashboard:
                 "rooms": [{"id": rid, "title": title, "count": count, "bytes": size} for rid, title, count, size in room_totals(items)]}
 
     def preview_cleanup(self, values: dict) -> dict:
-        from .cleanup import CLEANUP_KINDS, KIND_LABELS, CleanupError, prepare_cleanup
+        from .cleanup import KIND_LABELS, CleanupError, prepare_cleanup
 
         if self.runner.running():
             raise JobBusy("실행 중인 작업이 끝난 뒤 후보를 확인하세요.")
@@ -233,16 +248,16 @@ class Dashboard:
         room = values.get("room")
         if not isinstance(room, str) or not re.fullmatch(r"[\w+=-]+", room):
             raise FeatureError("정리할 방을 고르세요.")
-        kind, raw_limit = values.get("kind", "all"), str(values.get("limit", ""))
+        kinds, older_than, min_bytes, filter_argv = _filters(values)
+        raw_limit = str(values.get("limit", ""))
         try:
-            kinds = CLEANUP_KINDS[kind]
             limit = int(raw_limit) if raw_limit else 0
             if raw_limit and (not raw_limit.isdecimal() or limit < 1):
                 raise ValueError
-        except (KeyError, TypeError, ValueError):
-            raise FeatureError("종류와 최대 후보 수를 확인하세요.") from None
+        except (TypeError, ValueError):
+            raise FeatureError("옮길 최대 개수를 확인하세요.") from None
         try:
-            directory, plan = prepare_cleanup(self.archive, room, load_policy(self.config), kinds, limit)
+            directory, plan = prepare_cleanup(self.archive, room, load_policy(self.config), kinds, limit, older_than, min_bytes)
         except (CleanupError, ConfigError) as exc:
             raise FeatureError(str(exc)) from exc
         except (OSError, ValueError, KeyError):
@@ -252,7 +267,7 @@ class Dashboard:
         if plan.candidates:
             review_id = secrets.token_urlsafe(24)
             command = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "--config", str(self.config),
-                       "cleanup", "--room", room, "--kind", kind, "--limit", str(limit), "--headed", "--approve", plan.token]
+                       "cleanup", "--room", room, *filter_argv, "--limit", str(limit), "--headed", "--approve", plan.token]
             with self._review_lock:
                 self._cleanup_review = review_id, command
         return {"reviewId": review_id, "room": directory.name.partition("_")[2], "skipped": plan.skipped,
@@ -339,7 +354,7 @@ class Dashboard:
                     elif path == "/api/stop":
                         dash.runner.stop(force=body.get("force") is True)
                     elif path == "/api/open":
-                        dash.open_archive()
+                        dash.open_archive(report=body.get("target") == "report")
                     elif path == "/api/quit":
                         if dash.runner.running():
                             raise JobBusy("작업이 실행 중입니다. 먼저 멈춘 뒤 종료하세요.")

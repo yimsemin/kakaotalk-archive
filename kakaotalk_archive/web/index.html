@@ -14,33 +14,38 @@
 <main>
   <header>
     <h1>KakaoTalk Archive</h1>
-    <p class="muted">카카오톡 대화와 톡클라우드 첨부파일을 백업합니다.</p>
+    <p class="muted">카카오톡 대화와 톡클라우드 첨부를 백업합니다.</p>
   </header>
 
-  <aside class="callout callout--warn" aria-label="사용 전 안내">
-    <strong>사용 전에 확인하세요</strong>
+  <details id="disclaimer" class="callout callout--warn" open>
+    <summary>비공식 도구입니다. 사용 결과의 책임은 사용자에게 있습니다.</summary>
     <ul>
-      <li><b>있는 그대로(as-is)</b> 제공되는 비공식 도구이며, 어떤 보증도 하지 않습니다.</li>
-      <li>백업 누락·데이터 손실·계정 제한 등 <b>사용 결과의 책임은 사용자에게</b> 있습니다.</li>
+      <li><b>있는 그대로(as-is)</b> 제공하며 어떤 보증도 하지 않습니다.</li>
+      <li>백업 누락·데이터 손실·계정 제한이 생길 수 있습니다.</li>
       <li>카카오톡 자동 조작은 <b>이용약관에 어긋날 수 있습니다.</b></li>
       <li>중요한 자료는 별도로 직접 보관하세요.</li>
     </ul>
-  </aside>
+    <button id="disclaimer-ok" type="button" class="btn btn--ghost btn--small">확인했습니다</button>
+  </details>
 
   <section id="job" class="card job" hidden aria-live="polite"></section>
 
+  <section id="todo" aria-labelledby="h-todo" hidden>
+    <h2 id="h-todo">확인할 일</h2>
+    <div id="todo-list"></div>
+  </section>
+
+  <section aria-label="작업">
+    <div id="tabs" class="tabs" role="tablist" aria-label="작업"></div>
+    <div id="panels"></div>
+  </section>
+
   <section aria-labelledby="h-status">
     <div class="row section-head">
-      <h2 id="h-status">현황</h2>
+      <h2 id="h-status">백업 현황</h2>
       <button id="open-archive" type="button" class="btn btn--ghost">백업 폴더 열기</button>
     </div>
     <div id="status"><p class="muted">불러오는 중…</p></div>
-  </section>
-
-  <section aria-labelledby="h-work">
-    <h2 id="h-work">작업</h2>
-    <div id="tabs" class="tabs" role="tablist" aria-label="기능"></div>
-    <div id="panels"></div>
   </section>
 
   <footer>

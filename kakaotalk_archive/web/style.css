@@ -71,7 +71,12 @@ details[open] > summary { margin-bottom: var(--s3); }
 /* 영역: 현황 */
 .section-head { margin-bottom: var(--s3); align-items: center; }
 .section-head h2 { margin: 0; }
-#status .callout { margin-bottom: var(--s3); }
+#todo-list { display: grid; gap: var(--s3); }
+.todo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); }
+#disclaimer > summary { color: inherit; font-weight: 600; }
+#disclaimer[open] > summary { margin-bottom: var(--s1); }
+#disclaimer .btn { margin-top: var(--s2); color: inherit; border-color: currentColor; }
+.rooms { margin-top: var(--s4); }
 table.data { width: 100%; border-collapse: collapse; }
 table.data th, table.data td { padding: var(--s2) var(--s3); text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.data thead th { color: var(--muted); font-weight: 400; }
@@ -105,11 +110,15 @@ table.data td div + div { margin-top: var(--s1); }
 .panel > * + * { margin-top: var(--s6); }
 .feature { display: grid; gap: var(--s3); }
 .feature-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); }
+.feature + .feature { border-top: 1px solid var(--line); padding-top: var(--s5); }
+.step-no { display: inline-block; min-width: 1.7em; text-align: center; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.step-index { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); margin: 0; padding-left: 1.3em; }
+.step-index li { padding-right: var(--s2); }
+.step-index span { display: block; }
 .feature-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
 .cleanup-review { display: grid; justify-items: start; gap: var(--s3); }
 .feature--planned { opacity: .6; }
 .error { color: var(--danger); }
-.panel-sub { font-size: 16px; color: var(--muted); }
 
 /* 영역: 실행 중인 작업 */
 .job { border-left: 4px solid var(--accent); display: grid; gap: var(--s3); }
