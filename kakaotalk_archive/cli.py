@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / dashboard(웹 대시보드) / desktop(분리 데스크톱, 시험 중)."""
 from __future__ import annotations
 
 import argparse
@@ -58,6 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--only-unread", action="store_true", help="안읽은 방만 읽어 백업한다(읽음 처리됨. 사용자 승인 필요)")
     run.add_argument("--max-minutes", type=float, help="이 시간(분)이 지나면 처리 중이던 방까지 마치고 멈춘다")
     run.add_argument("--inbox-only", action="store_true", help="내보내기만 하고 백업은 갱신하지 않는다(내보낸 파일은 <archive>/_inbox에 남고, 다음 run·process 때 저장된다)")
+    run.add_argument("--debug", action="store_true", help="디버그 모드: 중단되거나 선택 표시가 없을 때의 화면을 logs/에 저장한다(채팅 목록이 보임)")
     run.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")
     snap = sub.add_parser("snapshot", help="톡클라우드에서 방 목록·첨부 파일명 스냅샷을 모은다")
     snap.add_argument("--out", type=Path, help="저장 위치 (기본 <archive>/cloud_snapshot.json)")
@@ -95,6 +96,7 @@ def _build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--headed", action="store_true", help=HEADED_HELP)
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
+    sub.add_parser("desktop", help="분리 데스크톱 창을 연다(시험 중, Windows 전용)")
     dash = sub.add_parser("dashboard", help="웹 대시보드를 연다(이 창이 켜져 있는 동안만 동작하고, 창을 닫으면 꺼진다)")
     dash.add_argument("--port", type=int, default=8765, help="시작할 포트(사용 중이면 다음 번호, 기본 8765)")
     dash.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않는다")
@@ -215,6 +217,10 @@ def main(argv: list[str] | None = None) -> int:
             return _dashboard(args)
         if args.cmd == "suggest":
             return _suggest(args)
+        if args.cmd == "desktop":
+            from .desktop import open_desktop
+
+            return open_desktop()
         policy = load_policy(args.config)
         if args.cmd == "download":
             return _download(args, policy)

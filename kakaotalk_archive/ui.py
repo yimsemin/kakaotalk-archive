@@ -7,20 +7,25 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import os
 import time
 from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
 from pywinauto import Desktop, keyboard, mouse
 
-from .control import STOP_REASON, RunControl
+from .control import STOP_REASON, TIME_LIMIT_REASON, RunControl
 from .parser import newest_message_time_of_file
 from .walk_policy import CONSECUTIVE, FailureStreak, StopRule
 
 WM_CLOSE = 0x0010
+GA_ROOT = 2
+FAILURE_IMAGE = Path(__file__).resolve().parent.parent / "logs" / "ui_failure.png"  # 디버그 모드에서 남기는, 실패 때 순회가 본 화면
+SKIP_IMAGE = FAILURE_IMAGE.with_name("ui_skip.png")  # 디버그 모드에서 남기는, 방향키를 한 번 더 누르기 직전 화면
 ROOM_CLASS = "EVA_Window_Dblclk"
 LIST_CLASS = "EVA_VH_ListControl_Dblclk"
 SAVE_DIALOG_TITLE = "다른 이름으로 저장"
@@ -202,6 +207,12 @@ def _fit_window(main, log):
         log(f"  경고: 카카오톡 창 폭을 {target}px(배율 {percent}%)로 맞추지 못함(현재 {actual}px). 클릭 위치가 어긋나 실패할 수 있음")
 
     def restore() -> None:
+        try:
+            put_back()
+        except Exception as exc:  # 카카오톡이 종료된 경우. 여기서 예외를 내면 그때까지의 순회 결과를 잃는다
+            log(f"  알림: 카카오톡 창을 원래 크기로 되돌리지 못함 ({exc})")
+
+    def put_back() -> None:
         user32.MoveWindow(main.handle, left, top, width, height, True)
         if was_zoomed:
             user32.ShowWindow(main.handle, 3)  # SW_MAXIMIZE
@@ -243,10 +254,89 @@ def kakaotalk_version() -> str:
         return "확인 못함"
 
 
-def _click(main, at: tuple[int, int]) -> None:
+def _window_at(point: tuple[int, int]) -> tuple[int | None, int, str]:
+    """화면 좌표에 보이는 최상위 창의 (핸들, 프로세스 ID, 클래스 이름)."""
+    user32 = ctypes.WinDLL("user32")  # pywinauto와 공유하는 windll의 인자 형식을 바꾸지 않는다
+    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    user32.GetAncestor.argtypes, user32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+    handle = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(*point)), GA_ROOT)
+    pid, name = wintypes.DWORD(), ctypes.create_unicode_buffer(128)
+    user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(pid))
+    user32.GetClassNameW(wintypes.HWND(handle), name, 128)
+    return handle, pid.value, name.value
+
+
+def _blocker(main, point: tuple[int, int]) -> str | None:
+    """point를 클릭하면 메인 창이 아닌 곳이 눌리는 경우 그 창의 클래스 이름. 눌러도 되면 None."""
+    handle, pid, name = _window_at(point)
+    if handle == main.handle or (pid == main.process_id() and name != ROOM_CLASS):  # 카카오톡의 말풍선·알림 창은 둔다
+        return None
+    return name or "화면 밖"
+
+
+def _screen_point(main, at: tuple[int, int]) -> tuple[int, int]:
     r = main.rectangle()
-    mouse.click(coords=(r.left + round(at[0] * _scale), r.top + round(at[1] * _scale)))
+    return r.left + round(at[0] * _scale), r.top + round(at[1] * _scale)
+
+
+def _click(main, at: tuple[int, int]) -> None:
+    point = _screen_point(main, at)
+    if _blocker(main, point) is not None:
+        main.set_focus()  # 앞으로 가져온 뒤 한 번 더 본다
+        time.sleep(0.5)
+        if (name := _blocker(main, point)) is not None:
+            raise UiError(f"카카오톡 창이 다른 창에 가려져 있음 (가린 창: {name})")
+    mouse.click(coords=point)
     time.sleep(0.8)
+
+
+def _is_elevated(pid: int) -> str:
+    """프로세스가 관리자 권한인지. 카카오톡만 관리자면 Windows가 클릭·키 입력을 막는다."""
+    kernel32, advapi32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return "확인 못함"
+    token, value, size = wintypes.HANDLE(), wintypes.DWORD(), wintypes.DWORD()
+    try:
+        if not advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return "확인 못함"
+        ok = advapi32.GetTokenInformation(token, 20, ctypes.byref(value), 4, ctypes.byref(size))  # TokenElevation
+        kernel32.CloseHandle(token)
+        return ("관리자" if value.value else "일반") if ok else "확인 못함"
+    finally:
+        kernel32.CloseHandle(process)
+
+
+def _log_failure_state(main, log, debug: bool) -> None:
+    """화면을 읽지 못해 중단할 때 원인을 가릴 정보를 남긴다. 화면 이미지는 채팅 목록이 보이므로 디버그 모드에서만 저장한다.
+    진단이 실패해도 원래 오류를 가리지 않는다."""
+    try:
+        r = main.rectangle()
+        user32 = ctypes.windll.user32
+        log(f"  진단: 화면 {user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}, 원격 세션 {'예' if user32.GetSystemMetrics(0x1000) else '아니오'}, "
+            f"창 위치 ({r.left},{r.top}) 크기 {r.width()}x{r.height()}")
+        log(f"  진단: 권한 카카오톡 {_is_elevated(main.process_id())} / 이 작업 {_is_elevated(os.getpid())}, "
+            f"클릭 지점을 가린 창 {_blocker(main, _screen_point(main, CLICK_FILTER['all'])) or '없음'}")
+        if not debug:
+            log("  진단: 디버그 모드를 켜고 다시 실행하면 실패한 화면을 저장합니다.")
+            return
+        FAILURE_IMAGE.parent.mkdir(parents=True, exist_ok=True)
+        _capture(main).save(FAILURE_IMAGE)
+        log(f"  진단: 화면을 {FAILURE_IMAGE}에 저장함 (채팅 목록이 보이므로 공유할 때 주의)")
+    except Exception as exc:
+        log(f"  진단: 화면 상태를 다 읽지 못함 ({exc})")
+
+
+def _prepare_list(main, log, debug: bool) -> None:
+    try:
+        ensure_all_tab(main)
+    except UiError:
+        _log_failure_state(main, log, debug)
+        raise
 
 
 def _park_mouse(main) -> None:
@@ -300,7 +390,7 @@ def ensure_all_tab(main) -> None:
         _click(main, CLICK_FILTER["all"])
         img = _capture(main)
     if _dark_fraction(img, BOX_CHAT_TAB) < 0.1 or _dark_fraction(img, BOX_FILTER["all"]) < 0.5:
-        raise UiError("'채팅 - 전체' 탭으로 맞추지 못함 (창 크기·배율이 기준과 다름)")
+        raise UiError("'채팅 - 전체' 탭으로 맞추지 못함 (창이 가려졌거나 화면 표시가 기준과 다름)")
 
 
 def _set_filter(main, which: str) -> None:
@@ -357,6 +447,16 @@ def _open_row(main):
     return _open_selected(main) or _open_selected(main)  # 일시적으로 안 열리면 한 번 더
 
 
+def _set_file_name(dialog, path: str) -> bool:
+    """저장 대화상자의 파일 이름 칸에 path를 넣고 그대로 들어갔는지 돌려준다.
+    키를 하나씩 치면 분리 데스크톱에서 글자가 빠졌으므로 칸의 값을 한 번에 바꾼다."""
+    edit = next((c for c in dialog.descendants(class_name="Edit") if c.is_visible()), None)
+    if edit is None:
+        return False
+    edit.set_edit_text(path)
+    return edit.window_text() == path
+
+
 def _export(room, target: Path) -> tuple[bool, bool]:
     """방 창에서 Ctrl+S로 대화를 target에 저장한다. (저장됨, 저장 대화상자를 봤는지)를 돌려준다.
     대화상자를 못 본 경우에만 다시 시도해야 한다(저장이 이미 시작됐으면 Ctrl+S를 또 누르면 안 된다)."""
@@ -366,9 +466,9 @@ def _export(room, target: Path) -> tuple[bool, bool]:
     dialog = _wait(lambda: next(iter(Desktop(backend="win32").windows(title=SAVE_DIALOG_TITLE)), None), 4.0)
     if dialog is None:
         return False, False
-    time.sleep(0.8)  # 대화상자 입력칸이 준비되기 전에 치면 첫 글자가 빠져 경로 오류가 난다
-    keyboard.send_keys("^a")
-    keyboard.send_keys(str(target.resolve()), pause=0.02, with_spaces=True)
+    time.sleep(0.8)  # 대화상자 입력칸이 준비되기를 기다린다
+    if not _set_file_name(dialog, str(target.resolve())):
+        return False, True  # 다른 이름으로 저장하지 않게 Enter를 누르지 않는다(대화상자는 호출한 쪽이 닫는다)
     keyboard.send_keys("{ENTER}")
 
     def stable():
@@ -430,6 +530,45 @@ def _export_selected(main, target: Path) -> tuple[bool, str, str]:
 
 # --- 순회 ------------------------------------------------------------------------------------
 
+def _step_past_blank(main, log, debug: bool, row: int) -> Selection:
+    """아래로 내려갔는데 선택 표시가 없다. 특정 방 아래에서는 표시 없는 칸이 하나 있어 한 번 더 눌러야 다음 방이 선택된다.
+    화면이 늦게 그려진 경우에 방을 건너뛰지 않도록 잠시 기다려 다시 본 뒤에 누른다."""
+    time.sleep(0.6)
+    sel = _read_selection(main)
+    if sel.band is not None:
+        return sel
+    log(f"  목록 {row}번째 방 다음에서 선택 표시가 없어 아래 방향키를 한 번 더 누릅니다.")
+    if debug:
+        try:
+            SKIP_IMAGE.parent.mkdir(parents=True, exist_ok=True)
+            _capture(main).save(SKIP_IMAGE)
+            log(f"  진단: 화면을 {SKIP_IMAGE}에 저장함 (채팅 목록이 보이므로 공유할 때 주의)")
+        except Exception as exc:  # 진단이 실패해도 순회는 이어 간다
+            log(f"  진단: 화면을 저장하지 못함 ({exc})")
+    keyboard.send_keys("{DOWN}")
+    time.sleep(0.6)
+    return _read_selection(main)
+
+
+def _abort_walk(main, exc: Exception, log, debug: bool) -> str:
+    """순회 도중의 오류를 중단 이유로 바꾸고 진단을 남긴다."""
+    if not ctypes.windll.user32.IsWindow(main.handle):
+        log("  진단: 카카오톡 창이 없어 화면은 저장할 수 없습니다.")
+        return "카카오톡이 종료됨 (메인 창이 사라짐)"
+    _log_failure_state(main, log, debug)
+    return str(exc) if isinstance(exc, UiError) else f"화면 조작 중 오류: {type(exc).__name__}: {exc}"
+
+def _find_selection_again(main) -> Selection | None:
+    """선택 띠가 안 보인다: 화면이 덜 그려졌거나 목록이 포커스를 잃은 것일 수 있어 목록을 다시 잡고 읽어 본다. 끝내 없으면 None.
+    행을 건너뛰지 않도록 이동 키는 누르지 않는다."""
+    for _ in range(3):
+        _recover(main)
+        time.sleep(0.6)
+        sel = _read_selection(main)
+        if sel.band is not None:
+            return sel
+    return None
+
 def _recheck_end(main, previous_fp: str) -> Selection | None:
     """선택이 안 움직였다: 진짜 끝이거나 포커스를 잃은 것. 복구하고 다시 눌러 보며, 끝내 안 움직이면 None(끝)."""
     for _ in range(3):
@@ -442,6 +581,11 @@ def _recheck_end(main, previous_fp: str) -> Selection | None:
     return None
 
 
+def _file_prefix() -> str:
+    """이번 순회의 내보내기 파일 이름 앞에 붙인다. 중단되어 보관 중인 이전 파일을 덮어쓰지 않게 한다."""
+    return f"{datetime.now():%y%m%d%H%M%S}"
+
+
 def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_seconds: float | None = None,
                     stop_rule: StopRule | None = None, control: RunControl | None = None) -> WalkResult:
     """'전체' 탭 목록을 Home부터 한 행씩 내려가며 안읽음이 아닌 방을 inbox/<번호>.txt로 내보낸다.
@@ -449,7 +593,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
     control이 있으면 진행 상황을 기록하고, 멈춤 신호가 오면 처리 중이던 방까지 마치고 멈춘다."""
     control = control or RunControl()
     with _kakaotalk_window(inbox, log) as main:
-        ensure_all_tab(main)
+        _prepare_list(main, log, control.debug)
         result = WalkResult()
 
         def progress() -> None:
@@ -461,6 +605,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
         _park_mouse(main)
 
         previous_fp = None
+        prefix = _file_prefix()
         streak = FailureStreak()
         try:
             started = time.monotonic()
@@ -469,7 +614,11 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     result.aborted = STOP_REASON
                     break
                 sel = _read_selection(main)
+                if sel.band is None and result.rows:
+                    sel = _step_past_blank(main, log, control.debug, result.rows)
                 if sel.band is None:
+                    sel = _find_selection_again(main)
+                if sel is None:
                     raise UiError(f"목록 {result.rows}번째 방에서 선택 표시를 찾지 못함")
                 if sel.fp == previous_fp:
                     sel = _recheck_end(main, previous_fp)
@@ -482,7 +631,7 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                 if _is_unread(sel.img, sel.band):
                     result.skipped_unread += 1
                 else:
-                    target = inbox / f"{result.rows:05d}.txt"
+                    target = inbox / f"{prefix}_{result.rows:05d}.txt"
                     ok, title, note = _export_selected(main, target)
                     _park_mouse(main)
                     abort = streak.update(ok)
@@ -503,10 +652,12 @@ def walk_and_export(inbox: Path, limit: int | None = None, log=print, max_second
                     log(f"  진행 중: 방 {result.rows}개 확인 (내보냄 {len(result.exported)})")
                 keyboard.send_keys("{DOWN}")
                 time.sleep(0.25)
+        except Exception as exc:  # 도중에 화면을 잃었다. 그때까지의 결과를 돌려줘 저장할지 고를 수 있게 한다
+            result.aborted = _abort_walk(main, exc, log, control.debug)
         finally:
             try:
                 _go_top(main, 0)  # 다음 실행이 끝에서 시작하지 않게 맨 위로 돌린다
-            except UiError:
+            except Exception:
                 pass
         return result
 
@@ -517,15 +668,15 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
     잠시 기다려 새 대화가 오면 다시 위에서부터 처리한다. 사용자가 읽기를 승인했을 때만 호출한다."""
     control = control or RunControl()
     with _kakaotalk_window(inbox, log) as main:
-        ensure_all_tab(main)
+        _prepare_list(main, log, control.debug)
         result = UnreadResult()
         control.stage("unread", attempts=0, exported=0, failures=0)
         _set_filter(main, "unread")
-        streak, started = FailureStreak(), time.monotonic()
+        streak, started, prefix = FailureStreak(), time.monotonic(), _file_prefix()
         try:
             while len(result.exported) + result.failures < max_rooms:
                 if max_seconds is not None and time.monotonic() - started >= max_seconds:
-                    result.aborted = "시간 제한에 도달"
+                    result.aborted = TIME_LIMIT_REASON
                     break
                 if control.should_stop():
                     result.aborted = STOP_REASON
@@ -539,7 +690,7 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                         result.emptied = True
                         break
                 result.rounds += 1
-                target = inbox / f"unread_{len(result.exported) + result.failures:05d}.txt"
+                target = inbox / f"{prefix}_unread_{len(result.exported) + result.failures:05d}.txt"
                 ok, title, note = _export_selected(main, target)
                 abort = streak.update(ok)
                 if ok:
@@ -552,9 +703,11 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
                     break
                 if len(result.exported) % 10 == 0 and result.exported:
                     log(f"  진행 중: 안읽음 {len(result.exported)}개 내보냄")
+        except Exception as exc:
+            result.aborted = _abort_walk(main, exc, log, control.debug)
         finally:
             try:
                 _set_filter(main, "all")
-            except UiError:
+            except Exception:
                 pass
         return result

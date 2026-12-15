@@ -122,6 +122,13 @@ def test_unread_flows(run, capsys):
     assert go("--only-unread") == 2
 
 
+def test_aborted_walk_does_not_open_unread_rooms(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(finished=False, aborted="연속 실패")
+    assert go("--read-unread") == 2
+    assert not calls["unread"]  # 저장이 계속 실패하는데 읽음 처리하지 않는다
+
+
 def test_user_stop_skips_unread_phase_keeps_saved_exports_and_leaves_the_baseline(run):
     go, calls, behavior, archive = run
     behavior["walk"] = FakeWalk(finished=False, aborted="사용자가 멈춤")
@@ -252,3 +259,29 @@ def test_a_walk_that_exported_nothing_exits_with_3(run):
     behavior["walk"] = FakeWalk(exported=[])
     assert go() == 3
     assert progress(archive)["outcome"]["kind"] == "aborted"
+
+
+def test_interrupted_walk_holds_exports_and_reports_the_gap(run, capsys, monkeypatch):
+    go, calls, behavior, archive = run
+    inbox = archive / "_inbox"
+    inbox.mkdir(parents=True)
+    exported = inbox / "a.txt"
+    exported.write_text("x", encoding="utf-8")
+    behavior["walk"] = FakeWalk(finished=False, aborted="선택 표시를 찾지 못함", exported=[exported], rows=10)
+    monkeypatch.setattr("kakaotalk_archive.parser.newest_message_time_of_file", lambda path: datetime(2026, 12, 10, 9, 0))
+    assert go("--since", "2026-11-19") == 2
+    assert exported.exists()  # 저장하지 않고 보관한다
+    assert "2026-11-19 00:00 ~ 2026-12-10 09:00" in capsys.readouterr().out
+    assert state(archive)["pending"]["reached"] == "2026-12-10T09:00"
+
+    behavior["walk"] = FakeWalk()  # 다시 끝까지 마치면 저장하고 보류 기록을 지운다
+    assert go() == 0
+    assert "pending" not in state(archive)
+
+
+def test_user_stop_still_saves_without_asking(run):
+    go, calls, behavior, archive = run
+    behavior["walk"] = FakeWalk(finished=False, aborted="사용자가 멈춤")
+    behavior["press_stop"] = True
+    assert go() == 2
+    assert "pending" not in state(archive)

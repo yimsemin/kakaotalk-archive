@@ -29,6 +29,7 @@ from .jsonio import read_json, write_text
 from .naming import is_local_id
 from .store import ATTACHMENTS_FILE, load_index
 from .verify import SUMMARY_FILE
+from .walk_policy import pending_notice
 
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
@@ -57,9 +58,11 @@ def collect_status(archive: Path) -> dict:
     """작업별 상태(빠르게 읽는 것만). 파일이 없으면 해당 값은 None이다."""
     state = read_json(archive / "walk_state.json")
     inbox, last = archive / "_inbox", state.get("lastRun")
-    return {"archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"),
+    pending = len(list(inbox.glob("*.txt"))) if inbox.exists() else 0
+    return {"pendingNotice": pending_notice(state.get("pending") or {}) if pending else "",
+            "archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"),
             "lastRun": {"rangeStart": last.get("rangeStart"), "stopped": last.get("stopped", False), "failed": len(last.get("failed", [])) + last.get("unopened", 0)} if last else None,
-            "pendingExports": len(list(inbox.glob("*.txt"))) if inbox.exists() else 0,
+            "pendingExports": pending,
             "snapshotAt": _mtime(archive / "cloud_snapshot.json"), "syncAt": _mtime(archive / "sync_state.json"),
             "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / SUMMARY_FILE)}
 
@@ -184,6 +187,13 @@ class Dashboard:
         command = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "--config", str(self.config), *argv]
         followup = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive), "verify"] if feature.verify_after else None
         self.runner.start(feature.id, feature.title, command, feature.graceful_stop, followup)
+
+    def save_pending(self, body: dict) -> None:
+        """중단되어 보관 중인 내보내기를 백업에 저장한다(카카오톡은 조작하지 않는다)."""
+        if body.get("confirmed") is not True:
+            raise FeatureError("저장하면 비는 구간을 확인하고 저장을 승인하세요.")
+        base = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive)]
+        self.runner.start("save_pending", "보관한 대화 저장", [*base, "--config", str(self.config), "process"], False, [*base, "verify"])
 
     def suggest_attachments(self, values: dict) -> dict:
         from .cleanup import CLEANUP_KINDS, CleanupError, room_totals, suggest, write_suggestions
@@ -318,6 +328,8 @@ class Dashboard:
                 try:
                     if path == "/api/run":
                         dash.start_job(body)
+                    elif path == "/api/save-pending":
+                        dash.save_pending(body)
                     elif path == SUGGEST_PATH:
                         return self._json(200, dash.suggest_attachments(body))
                     elif path == CLEANUP_PREVIEW_PATH:

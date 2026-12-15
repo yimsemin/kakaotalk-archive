@@ -91,6 +91,50 @@ def record_run_end(archive: Path, stopped: bool, failed: list[str], unopened: in
         write_json(archive / "walk_state.json", state)
 
 
+def record_pending(archive: Path, since: datetime | None, reached: datetime | None, unread_left: bool, walk_cut: bool) -> dict:
+    """중단되어 저장하지 않고 보관하는 내보내기가 비워 둘 구간을 적는다. 이미 보관 중이던 것이 있으면 더 넓은 쪽으로 합친다.
+    since: 내려가려던 구간의 끝(None은 목록 전체), reached: 실제로 확인한 마지막 방의 마지막 대화 시각(모르면 None),
+    walk_cut: 목록 순회가 도중에 끊겼는가."""
+    state = load_state(archive)
+    old = state.get("pending") or {}
+    if walk_cut:
+        since_text = since.isoformat(timespec="minutes") if since else None
+        reached_text = reached.isoformat(timespec="minutes") if reached else None
+        if old.get("walkCut"):
+            since_text = None if since_text is None or old["since"] is None else min(since_text, old["since"])
+            reached_text = min(filter(None, (reached_text, old["reached"])), default=None)
+    else:
+        since_text, reached_text = old.get("since"), old.get("reached")
+    state["pending"] = {"since": since_text, "reached": reached_text, "walkCut": walk_cut or old.get("walkCut", False),
+                        "unreadLeft": unread_left or old.get("unreadLeft", False)}
+    write_json(archive / "walk_state.json", state)
+    return state["pending"]
+
+
+def clear_pending(archive: Path) -> None:
+    state = load_state(archive)
+    if state.pop("pending", None) is not None:
+        write_json(archive / "walk_state.json", state)
+
+
+def pending_notice(pending: dict) -> str:
+    """보관 중인 내보내기를 지금 저장하면 백업에 무엇이 비는지."""
+    lines = []
+    if pending.get("walkCut"):
+        since, reached = (value.replace("T", " ") if value else None for value in (pending.get("since"), pending.get("reached")))
+        if reached is None:
+            lines.append("어느 구간이 비는지는 계산하지 못했습니다.")
+        elif since is None:
+            lines.append(f"마지막 대화가 {reached} 이전인 방 중 아직 확인하지 못한 방이 비게 됩니다.")
+        elif reached > since:
+            lines.append(f"마지막 대화가 {since} ~ {reached}인 방 중 아직 확인하지 못한 방의 새 대화가 비게 됩니다.")
+        else:
+            lines.append("확인하려던 구간의 끝까지 내려가서, 비는 구간은 거의 없습니다.")
+    if pending.get("unreadLeft"):
+        lines.append("열지 않은 안읽은 방은 백업에 없습니다.")
+    return " ".join(lines)
+
+
 def record_pass(archive: Path, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
     """순회가 끝나면 기준 시각을 갱신한다. 갱신했으면 True.
     목록 끝까지 갔거나 멈춤 규칙으로 끝난 순회만 인정한다. 기간 지정 순회는 지난 기준 시각보다 깊이 내려갔을 때만 인정한다

@@ -54,7 +54,7 @@
 |---|---|---|
 | `archive/` | 대화, 첨부·사진·영상, 상대방의 개인정보(암호화 없음) | |
 | `.browser-profile/` | 전용 Chrome의 로그인·방문 정보 | 공유하거나 복사해 주지 마세요 |
-| `logs/`, `config.local.toml` | 방 이름·파일명·방 ID | 문제를 알릴 때 그대로 붙여 넣지 마세요 |
+| `logs/`, `config.local.toml` | 방 이름·파일명·방 ID. 디버그 모드에서는 채팅 목록 화면(`logs/ui_failure.png`·`ui_skip.png`)도 저장 | 문제를 알릴 때 그대로 붙여 넣지 마세요 |
 
 ## 사용 순서
 
@@ -87,10 +87,10 @@
 
 1. 처음 한 번: [uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치합니다. 톡클라우드를 쓰려면 Chrome도 있어야 합니다.
 2. 이 폴더의 `KakaoTalk-Archive.cmd`를 더블클릭합니다. 검은 창(터미널)이 열리고 잠시 뒤 브라우저에 대시보드가 열립니다(처음에는 필요한 것을 내려받느라 오래 걸릴 수 있습니다).
-3. 아래 탭(대화 내보내기 / 첨부파일 백업 / 첨부파일 삭제 / 검증하기)에서 [사용 순서](#사용-순서)에 따라 작업을 고릅니다. 백업과 검증은 [실행]을 누릅니다. 카카오톡 목록 맨 위에 고정한 방이 있으면 ‘대화 내보내기’ 탭의 ‘맨 위에 고정한 방 수’에 그 수를 입력합니다.
+3. 아래 탭(대화 내보내기 / 첨부파일 백업 / 첨부파일 삭제 / 검증하기)에서 [사용 순서](#사용-순서)에 따라 작업을 고릅니다. 백업과 검증은 [실행]을 누릅니다. 카카오톡 목록 맨 위에 고정한 방이 있으면 ‘대화 내보내기’ 탭의 ‘맨 위에 고정한 방 수’에 그 수를 입력합니다. 중단한 내보내기를 다시 할 때는 ‘지난 실행 구간’ 버튼을 누르고, 문제를 확인해야 하면 ‘더 많은 설정’의 ‘디버그 모드’를 켭니다.
 4. 정리 후보를 CSV로 받으려면 ‘첨부파일 삭제’ 탭의 ‘정리 후보 제안’에서 조건을 정하고 [후보 찾기]와 [후보 목록 CSV 저장]을 누릅니다.
 5. 휴지통으로 옮기려면 [설정](#설정)에 정리를 허용할 방을 등록합니다. ‘첨부파일 삭제’ 탭의 ‘톡클라우드 휴지통 정리’에서 그 방을 고르고 [후보 찾기]로 파일 목록을 검토합니다. [휴지통 이동 승인]을 누르고 확인한 뒤 Chrome 창에서 로그인합니다. 후보가 달라지면 다시 찾아 승인해야 합니다.
-6. 화면에서 진행 상황과 로그를 볼 수 있습니다. ‘현황’에서 백업된 양과 방별 백업, 작업별 상태를 확인하고 [백업 폴더 열기]로 백업을 엽니다.
+6. 화면에서 진행 상황과 로그를 볼 수 있습니다. ‘현황’에서 백업된 양과 방별 백업, 작업별 상태를 확인하고 [백업 폴더 열기]로 백업을 엽니다. 내보내기가 오류로 도중에 중단되면 내보낸 파일을 바로 저장하지 않고 ‘현황’ 위에 지금 저장하면 비는 구간을 보여 줍니다. [지금 백업에 저장]을 누르거나, 내보내기를 다시 실행해 끝까지 마치면 함께 저장됩니다.
 7. 작업이 끝나면 화면의 [종료]를 누르거나 검은 창을 닫습니다. 작업 중에 창을 닫으면 작업도 멈춥니다. 대시보드가 켜져 있을 때 `KakaoTalk-Archive.cmd`를 다시 실행하면 기존 대시보드를 브라우저에서 엽니다.
 
 대시보드는 이 PC(`127.0.0.1`)에서만 열립니다. 카카오톡 화면 조작은 Windows 전용입니다.
@@ -110,6 +110,7 @@ uv run python -m kakaotalk_archive run --since 2026-01-01   # 마지막 메시�
 uv run python -m kakaotalk_archive run --only-unread        # 안읽은 방만 읽어 백업(읽음 처리됨)
 uv run python -m kakaotalk_archive run --inbox-only         # 내보내기만 하고 백업은 갱신하지 않음(파일은 archive/_inbox에 남음)
 uv run python -m kakaotalk_archive process                  # archive/_inbox의 내보내기를 백업에 저장(다음 run도 함께 저장)
+uv run python -m kakaotalk_archive run --debug              # 중단되거나 선택 표시가 없을 때의 화면을 logs/에 저장
 
 # 3. 첨부파일·사진·영상 받기
 uv run python -m kakaotalk_archive download --dry-run --headed             # 받을 항목 수·용량만 센다
@@ -128,6 +129,9 @@ uv run python -m kakaotalk_archive suggest --older-than 2025-01-01 --min-mb 10 -
 uv run python -m kakaotalk_archive cleanup --room <방 ID> --limit 1                            # 후보와 승인 토큰만 보여 줌(톡클라우드에 접속하지 않음)
 uv run python -m kakaotalk_archive cleanup --room <방 ID> --limit 1 --approve <토큰> --headed  # 승인한 후보만 휴지통으로 이동(로컬 파일은 그대로)
 uv run python -m kakaotalk_archive cleanup --list <목록.csv>                                   # 목록(열: 방 ID, 백업 파일명)의 항목만. 같은 명령에 --approve <토큰> --headed를 붙이면 이동
+
+# 시험 중: 분리 데스크톱 창 열기(Windows 전용). 안에서 카카오톡과 대시보드를 켜면 원래 화면에서 다른 작업을 할 수 있음. 창은 닫거나 최소화하지 않고 두기를 권장
+uv run python -m kakaotalk_archive desktop
 
 uv run pytest   # 테스트
 ```

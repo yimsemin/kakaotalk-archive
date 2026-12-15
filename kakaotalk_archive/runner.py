@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Policy
-from .control import STOP_REASON, RunControl
+from .control import STOP_REASON, TIME_LIMIT_REASON, RunControl
 from .pipeline import process_inbox
 
 EXIT_OK = 0
@@ -30,11 +30,12 @@ class RunOptions:
     only_unread: bool = False
     max_minutes: float | None = None
     inbox_only: bool = False
+    debug: bool = False
 
     @classmethod
     def from_args(cls, args, cloud: Path) -> "RunOptions":
         return cls(args.archive, cloud, args.limit, args.full, args.since,
-                   args.read_unread, args.only_unread, args.max_minutes, args.inbox_only)
+                   args.read_unread, args.only_unread, args.max_minutes, args.inbox_only, args.debug)
 
     @property
     def wants_unread(self) -> bool:
@@ -49,7 +50,8 @@ class RunOptions:
         scope = ("안읽은 방만" if self.only_unread else "전체" if self.full
                  else f"{self.since} 이후" if self.since else "지난번 이후")
         extra = ["안읽은 방도 읽기" if self.read_unread else "", f"최대 {self.limit}방" if self.limit else "",
-                 f"최대 {self.max_minutes:g}분" if self.max_minutes else "", "백업 갱신 안 함" if self.inbox_only else ""]
+                 f"최대 {self.max_minutes:g}분" if self.max_minutes else "", "백업 갱신 안 함" if self.inbox_only else "",
+                 "디버그 모드" if self.debug else ""]
         return "설정: " + " · ".join([scope, *filter(None, extra)])
 
 
@@ -61,10 +63,16 @@ class Exported:
     unread: object | None = None
     code: int = EXIT_OK
     range_start: object = None  # 이번 실행이 내려가려던 구간의 시작 날짜(walk_policy.KEEP이면 이전 값 유지)
+    stop_before: datetime | None = None  # 이번 순회가 내려가려던 시각(None은 목록 전체)
 
     @property
     def runs(self) -> list:
         return [r for r in (self.walk, self.unread) if r is not None]
+
+    @property
+    def interrupted(self) -> bool:
+        """사용자의 멈춤·시간 제한이 아니라 오류로 도중에 끊겼는가."""
+        return any(r.aborted not in ("", STOP_REASON, TIME_LIMIT_REASON) for r in self.runs)
 
 
 # --- 결과 문구 -------------------------------------------------------------------------------
@@ -175,14 +183,17 @@ def _export_from_kakaotalk(opts: RunOptions, policy: Policy, control: RunControl
     inbox, state = opts.archive / "_inbox", load_state(opts.archive)
     since = datetime.fromisoformat(opts.since) if opts.since else None
     stop_before = decide_stop_before(opts.full, since, covered_through(state))
-    done = Exported(range_start=KEEP if opts.only_unread else range_start_of(stop_before))
+    done = Exported(range_start=KEEP if opts.only_unread else range_start_of(stop_before), stop_before=stop_before)
     record_run_start(opts.archive, done.range_start)  # 이전 실행의 실패 기록은 여기서 사라진다
     if not opts.only_unread:
         done.walk = _walk(opts, policy, inbox, control, stop_before)
         done.code = EXIT_STOPPED if done.walk.aborted else done.code
     if opts.wants_unread and not control.stopped:  # 사용자가 멈췄으면 안읽은 방은 열지 않는다
-        done.unread = _read_unread(opts, inbox, control, done.walk)
-        done.code = done.code if done.unread.emptied else EXIT_STOPPED
+        if done.walk and done.walk.aborted:  # 열기·저장이 계속 실패한 상태에서 열면 저장하지 못한 채 읽음 처리만 된다
+            print("목록 내보내기가 중단되어 안읽은 방은 열지 않았습니다.")
+        else:
+            done.unread = _read_unread(opts, inbox, control, done.walk)
+            done.code = done.code if done.unread.emptied else EXIT_STOPPED
     return done
 
 
@@ -202,11 +213,36 @@ def _record_run_end(opts: RunOptions, control: RunControl, saved_titles: set[str
 
 def save_inbox(archive: Path, cloud: Path, policy: Policy) -> set[str]:
     """_inbox를 매칭·저장하고 보고서를 출력한다. 저장된 방의 제목을 돌려준다."""
+    from .walk_policy import clear_pending
+
     print("[저장] 시작")
     report = process_inbox(archive, cloud, policy)
+    clear_pending(archive)
     print(report.summary())
     print("[저장] 끝 (정상 종료)")
     return {t for _, t, *_ in report.saved} | {t for t, _ in report.local}
+
+
+def _hold_exports(opts: RunOptions, policy: Policy, done: Exported) -> str:
+    """중단된 실행의 내보내기를 저장하지 않고 보관한다. 저장하면 비게 되는 구간을 알리고 그 문구를 돌려준다."""
+    from .parser import newest_message_time_of_file
+    from .walk_policy import pending_notice, record_pending
+
+    walk, reached = done.walk, None
+    walk_cut = walk is not None and bool(walk.aborted)
+    if walk_cut and walk.exported and walk.rows > policy.pinned_rows:  # 고정한 방은 최근 순서가 아니라 기준이 못 된다
+        reached = newest_message_time_of_file(walk.exported[-1])
+    unread_left = done.unread is not None and not done.unread.emptied or walk_cut and (opts.wants_unread or walk.skipped_unread > 0)
+    notice = pending_notice(record_pending(opts.archive, done.stop_before, reached, unread_left, walk_cut))
+    count = len(list((opts.archive / "_inbox").glob("*.txt")))
+    print(f"[저장] 보류 — 내보낸 파일 {count}개를 아직 백업에 저장하지 않았습니다.")
+    print(f"  지금 저장하면: {notice}")
+    print("  같은 구간을 다시 내보내 끝까지 마치면 비는 구간이 채워지고, 보관한 파일도 함께 저장됩니다.")
+    return notice
+
+
+def _save_now() -> bool:
+    return input("지금 백업에 저장할까요? [y/N] ").strip().lower() in ("y", "yes")
 
 
 def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
@@ -217,11 +253,21 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
     print(f"시작 ({started:%Y-%m-%d})")
     if echo_settings:
         print(opts.settings_line())
-    control, code, outcome = RunControl(opts.archive, "run"), EXIT_STOPPED, ("aborted", "중단")
+    control, code, outcome = RunControl(opts.archive, "run", debug=opts.debug), EXIT_STOPPED, ("aborted", "중단")
     try:
         done = _export_from_kakaotalk(opts, policy, control)
         saved: set[str] = set()
-        if opts.inbox_only:
+        held = False
+        if done.interrupted and not opts.inbox_only and any((opts.archive / "_inbox").glob("*.txt")):
+            _hold_exports(opts, policy, done)
+            # 확인 질문에 답한 실행(--yes가 아님)만 바로 묻는다. 그 밖에는 나중에 화면이나 process로 저장한다
+            if not echo_settings and _save_now():
+                control.update("save")
+                saved = save_inbox(opts.archive, opts.cloud, policy)
+            else:
+                held = True
+                print("  나중에 저장하려면 대시보드의 [지금 백업에 저장] 또는 `process` 명령을 쓰세요.")
+        elif opts.inbox_only:
             print(f"[저장] 건너뜀 (백업은 갱신하지 않음) — 내보낸 파일은 {opts.archive / '_inbox'}에 있고, 다음 run(또는 process)에서 저장됩니다.")
         else:
             control.update("save")
@@ -231,6 +277,8 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
         if walk is not None and not walk.exported and not walk.stopped_by_rule and not done.code:
             done.code = EXIT_NOTHING_DONE
         code, outcome = done.code, final_outcome(control, done)
+        if held:
+            outcome = outcome[0], f"{outcome[1]} · 내보낸 파일은 아직 백업에 저장하지 않았습니다."
         print(result_line(done))
         return code
     except UiError as exc:

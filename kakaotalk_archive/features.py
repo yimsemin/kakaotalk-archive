@@ -104,7 +104,9 @@ FEATURES: tuple[Feature, ...] = (
                     Choice("merge", "기존 백업을 갱신하기 (기본값)"),
                     Choice("inbox", "내보낸 파일만 남기고 백업은 갱신하지 않기", ("--inbox-only",)))),
                 Option("limit", "처리할 최대 방 수", "int", "--limit", "비워 두면 제한 없이 처리합니다. 처음 써 볼 때는 3~5처럼 작게 시작해 동작을 확인하세요.", minimum=1, maximum=100000),
-                Option("max_minutes", "최대 실행 시간(분)", "float", "--max-minutes", "비워 두면 제한 없음", minimum=1, maximum=1440))),
+                Option("max_minutes", "최대 실행 시간(분)", "float", "--max-minutes", "비워 두면 제한 없음", minimum=1, maximum=1440),
+                Option("debug", "디버그 모드", "flag", "--debug",
+                       "중단되거나 선택 표시가 없을 때의 화면을 logs/에 저장합니다. 채팅 목록이 보이므로 공유할 때 주의하세요."))),
     Feature("schedule", "export", "예약 실행", "정해진 시간에 자동으로 내보냅니다.", status=PLANNED,
             tags=(TAG_SCREEN,), planned_note="구현 예정", options=(
                 Option("at", "시각", "time"),
