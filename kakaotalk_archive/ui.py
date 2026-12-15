@@ -435,6 +435,16 @@ def _open_row(main):
     return _open_selected(main) or _open_selected(main)  # 일시적으로 안 열리면 한 번 더
 
 
+def _set_file_name(dialog, path: str) -> bool:
+    """저장 대화상자의 파일 이름 칸에 path를 넣고 그대로 들어갔는지 돌려준다.
+    키를 하나씩 치면 분리 데스크톱에서 글자가 빠졌으므로 칸의 값을 한 번에 바꾼다."""
+    edit = next((c for c in dialog.descendants(class_name="Edit") if c.is_visible()), None)
+    if edit is None:
+        return False
+    edit.set_edit_text(path)
+    return edit.window_text() == path
+
+
 def _export(room, target: Path) -> tuple[bool, bool]:
     """방 창에서 Ctrl+S로 대화를 target에 저장한다. (저장됨, 저장 대화상자를 봤는지)를 돌려준다.
     대화상자를 못 본 경우에만 다시 시도해야 한다(저장이 이미 시작됐으면 Ctrl+S를 또 누르면 안 된다)."""
@@ -444,9 +454,9 @@ def _export(room, target: Path) -> tuple[bool, bool]:
     dialog = _wait(lambda: next(iter(Desktop(backend="win32").windows(title=SAVE_DIALOG_TITLE)), None), 4.0)
     if dialog is None:
         return False, False
-    time.sleep(0.8)  # 대화상자 입력칸이 준비되기 전에 치면 첫 글자가 빠져 경로 오류가 난다
-    keyboard.send_keys("^a")
-    keyboard.send_keys(str(target.resolve()), pause=0.02, with_spaces=True)
+    time.sleep(0.8)  # 대화상자 입력칸이 준비되기를 기다린다
+    if not _set_file_name(dialog, str(target.resolve())):
+        return False, True  # 다른 이름으로 저장하지 않게 Enter를 누르지 않는다(대화상자는 호출한 쪽이 닫는다)
     keyboard.send_keys("{ENTER}")
 
     def stable():
