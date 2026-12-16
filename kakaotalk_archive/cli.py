@@ -98,10 +98,12 @@ def _build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--headed", action="store_true", help=HEADED_HELP)
     proc = sub.add_parser("process", help="archive/_inbox의 내보내기를 매칭·저장한다")
     proc.add_argument("--cloud", type=Path, help=CLOUD_HELP)
-    sub.add_parser("desktop", help="분리 데스크톱 창을 연다(시험 중, Windows 전용)")
+    sub.add_parser("desktop", help="분리 데스크톱을 열고 안에서 카카오톡과 대시보드를 켠다(시험 중, Windows 전용)")
     dash = sub.add_parser("dashboard", help="웹 대시보드를 연다(이 창이 켜져 있는 동안만 동작하고, 창을 닫으면 꺼진다)")
     dash.add_argument("--port", type=int, default=8765, help="시작할 포트(사용 중이면 다음 번호, 기본 8765)")
     dash.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않는다")
+    dash.add_argument("--inside-desktop", action="store_true", help=argparse.SUPPRESS)  # 분리 데스크톱이 안에서 켤 때 쓴다
+    dash.add_argument("--edge", action="store_true", help=argparse.SUPPRESS)  # 위와 함께: 대시보드를 Edge로 연다
     return ap
 
 
@@ -209,7 +211,13 @@ def _run(args, policy: Policy) -> int:
 def _dashboard(args) -> int:
     from .dashboard import serve
 
-    return serve(args.archive, args.config, args.port, open_browser=not args.no_browser)
+    browse = None
+    if args.inside_desktop:
+        from .desktop import browser_opener, start_kakaotalk
+
+        start_kakaotalk()
+        browse = browser_opener(args.edge)
+    return serve(args.archive, args.config, args.port, open_browser=not args.no_browser, browse=browse)
 
 
 def main(argv: list[str] | None = None) -> int:

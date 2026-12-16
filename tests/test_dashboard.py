@@ -125,6 +125,18 @@ def test_a_second_dashboard_opens_the_running_one_instead_of_starting(tmp_path, 
     assert code == dashboard.EXIT_ALREADY_RUNNING and opened == ["http://127.0.0.1:1234/"]
 
 
+def test_the_separate_desktop_does_not_open_the_dashboard_of_the_original_screen(tmp_path, monkeypatch):
+    # 열면 작업이 분리 데스크톱이 아니라 기존 화면의 카카오톡을 조작한다
+    opened = []
+    monkeypatch.setattr(dashboard.webbrowser, "open", opened.append)
+    monkeypatch.setattr(dashboard, "_windows_session", lambda: 3)
+    monkeypatch.setattr(dashboard, "_in_remote_session", lambda: True)
+    with dashboard._try_lock(tmp_path / dashboard.LOCK_FILE):
+        (tmp_path / dashboard.URL_FILE).write_text("http://127.0.0.1:1234/\n1", encoding="utf-8")
+        code = dashboard.serve(tmp_path / "archive", tmp_path / "config.toml", state_dir=tmp_path)
+    assert code == dashboard.EXIT_ALREADY_RUNNING and opened == []
+
+
 def write_room(root, name, manifest, messages=None, attachments=None):
     room = root / name
     (room / "messages").mkdir(parents=True)

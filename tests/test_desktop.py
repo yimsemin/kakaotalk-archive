@@ -4,11 +4,12 @@ import pytest
 from kakaotalk_archive.desktop import NO_SESSION, preflight
 
 
-@pytest.mark.parametrize("enabled, child, remote, action", [
-    (True, NO_SESSION, False, "ok"),
-    (True, 3, False, "ask"),  # 다른 프로그램이 쓰는 세션을 묻지 않고 가져오지 않는다
-    (False, NO_SESSION, False, "stop"),
-    (True, NO_SESSION, True, "stop"),
+@pytest.mark.parametrize("enabled, child, remote, mine, action", [
+    (True, NO_SESSION, False, False, "new"),
+    (True, 3, False, True, "resume"),
+    (True, 3, False, False, "stop"),  # 다른 프로그램이 쓰는 세션에는 연결하지도, 로그아웃하지도 않는다
+    (False, NO_SESSION, False, False, "stop"),
+    (True, NO_SESSION, True, False, "stop"),
 ])
-def test_preflight(enabled, child, remote, action):
-    assert preflight(enabled, child, remote)[0] == action
+def test_preflight(enabled, child, remote, mine, action):
+    assert preflight(enabled, child, remote, mine)[0] == action

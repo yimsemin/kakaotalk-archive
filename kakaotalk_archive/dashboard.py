@@ -178,7 +178,8 @@ class Dashboard:
             pinned, cleanup_rooms = policy.pinned_rows, sorted(policy.cleanup_allow)
         except (OSError, ValueError):
             pinned, cleanup_rooms = 0, []  # 설정 오류는 작업을 실행할 때 안내한다
-        return public_view({"pinned_rows": pinned}) | {"stopKey": STOP_KEY, "cleanupRooms": cleanup_rooms}
+        view = public_view({"pinned_rows": pinned}, offer_desktop=sys.platform == "win32" and not _in_remote_session())  # 분리 데스크톱 안에서는 권할 필요가 없다
+        return view | {"stopKey": STOP_KEY, "cleanupRooms": cleanup_rooms}
 
     def state(self) -> dict:
         job = self.runner.snapshot()
@@ -401,21 +402,46 @@ def _try_lock(path: Path):
     return handle
 
 
-def _show_running(url_file: Path, open_browser: bool, wait: float = 5) -> int:
+def _windows_session() -> int:
+    """이 프로세스가 도는 Windows 세션 번호. 분리 데스크톱은 기존 화면과 번호가 다르다."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+
+    session = ctypes.c_ulong()
+    ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session))
+    return session.value
+
+
+def _in_remote_session() -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.user32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+
+
+def _show_running(url_file: Path, open_browser: bool, browse=None, wait: float = 5) -> int:
     """이미 켜진 대시보드를 알리고 브라우저로 연다. 막 켜지는 중이면 주소가 적힐 때까지 잠깐 기다린다."""
     deadline = time.time() + wait
     while True:
         try:
-            url = url_file.read_text(encoding="utf-8").strip()
+            url, _, session = url_file.read_text(encoding="utf-8").strip().partition("\n")
         except OSError:
-            url = ""
+            url = session = ""
         if url or time.time() >= deadline:
             break
         time.sleep(0.2)
-    if url:
+    elsewhere = session not in ("", str(_windows_session()))
+    if url and elsewhere and _in_remote_session():
+        # 그 대시보드를 열면 작업이 이 화면이 아니라 기존 화면의 카카오톡을 조작한다
+        print("기존 화면에서 켠 대시보드가 있습니다. 기존 화면의 대시보드에서 [종료]를 누른 뒤 여기서 다시 실행하세요.", flush=True)
+    elif url:
+        if elsewhere:
+            print("분리 데스크톱에서 켠 대시보드입니다. 작업은 분리 데스크톱에서 실행됩니다.", flush=True)
         print(f"대시보드가 이미 켜져 있습니다. 새로 켜지 않고 브라우저에서 엽니다.\n 주소: {url}", flush=True)
         if open_browser:
-            webbrowser.open(url)
+            (browse or webbrowser.open)(url)
     else:
         print("대시보드가 이미 켜져 있지만 주소를 확인하지 못했습니다. 먼저 연 창을 확인하세요.", flush=True)
     return EXIT_ALREADY_RUNNING
@@ -428,31 +454,31 @@ def _set_window_title(title: str) -> None:
         ctypes.windll.kernel32.SetConsoleTitleW(title)
 
 
-def serve(archive: Path, config: Path, port: int = 8765, open_browser: bool = True, state_dir: Path = LOG_DIR) -> int:
+def serve(archive: Path, config: Path, port: int = 8765, open_browser: bool = True, state_dir: Path = LOG_DIR, browse=None) -> int:
     url_file = state_dir / URL_FILE
     lock = _try_lock(state_dir / LOCK_FILE)
     if lock is None:
-        return _show_running(url_file, open_browser)
+        return _show_running(url_file, open_browser, browse)
     with lock:
         url_file.unlink(missing_ok=True)  # 지난번에 창을 닫아 남은 주소
         try:
-            return _serve(archive, config, port, open_browser, url_file)
+            return _serve(archive, config, port, open_browser, url_file, browse)
         finally:
             url_file.unlink(missing_ok=True)
 
 
-def _serve(archive: Path, config: Path, port: int, open_browser: bool, url_file: Path) -> int:
+def _serve(archive: Path, config: Path, port: int, open_browser: bool, url_file: Path, browse=None) -> int:
     dash = Dashboard(archive, config)
     server = _bind(dash, port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    write_text(url_file, url)
+    write_text(url_file, f"{url}\n{_windows_session()}")
     _set_window_title(WINDOW_TITLE)
     bar = "=" * 60
     print(f"{bar}\n KakaoTalk Archive가 켜졌습니다.\n 주소: {url}\n"
           f" 이 창이 켜져 있는 동안만 대시보드가 동작합니다.\n 끝내려면 이 창을 닫으세요. (또는 Ctrl+C)\n{bar}", flush=True)
     if open_browser:
-        webbrowser.open(url)
+        (browse or webbrowser.open)(url)
     try:
         while not dash.quit_event.wait(0.5):  # 시간 제한을 두어야 Windows에서 Ctrl+C가 먹는다
             pass

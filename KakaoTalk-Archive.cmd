@@ -10,6 +10,7 @@ if not defined UVEXE if exist "%USERPROFILE%\.local\bin\uv.exe" set "UVEXE=%USER
 if not defined UVEXE if exist "%LOCALAPPDATA%\Programs\uv\uv.exe" set "UVEXE=%LOCALAPPDATA%\Programs\uv\uv.exe"
 if not defined UVEXE for /d %%D in ("%APPDATA%\Python\Python3*") do if exist "%%D\Scripts\uv.exe" set "UVEXE=%%D\Scripts\uv.exe"
 if not defined UVEXE for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\Scripts\uv.exe" set "UVEXE=%%D\Scripts\uv.exe"
+if defined UVEXE if "%~1"=="desktop" goto desktop
 if defined UVEXE goto run
 
 chcp 65001 > nul
@@ -18,8 +19,18 @@ echo.
 pause
 exit /b 1
 
+:desktop
+rem Started by KakaoTalk-Archive-Desktop.cmd.
+"%UVEXE%" run python -m kakaotalk_archive desktop
+echo.
+pause
+exit /b
+
 :run
-"%UVEXE%" run python -m kakaotalk_archive dashboard
+set "DASHFLAGS="
+if "%~1"=="inside" set "DASHFLAGS=--inside-desktop"
+if "%~2"=="edge" set "DASHFLAGS=%DASHFLAGS% --edge"
+"%UVEXE%" run python -m kakaotalk_archive dashboard %DASHFLAGS%
 set "CODE=%errorlevel%"
 title KakaoTalk Archive
 chcp 65001 > nul
