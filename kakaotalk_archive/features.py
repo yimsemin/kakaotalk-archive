@@ -25,10 +25,11 @@ WARN_TAGS = {TAG_SCREEN}  # 화면에서 강조해 보여 줄 태그
 NOTICE_SCREEN = (
     "카카오톡 PC에 로그인하고 '채팅 > 전체' 화면을 열어 두세요.",
     "열려 있는 대화방 창은 모두 닫아 두세요. 열려 있는 방은 작업 중 자동으로 닫히며 입력 중이던 내용이 사라질 수 있습니다.",
-    "내보내는 동안 컴퓨터를 사용하지 마세요. 마우스·키보드를 건드리지 말고 절전을 꺼 두세요.",
+    "내보내는 동안 이 화면의 마우스·키보드를 건드리지 말고 절전을 꺼 두세요.",
     "진행되는 동안 휴대폰이나 다른 기기에서 대화를 읽거나 보내지 마세요. 목록 순서와 안읽음 상태가 바뀌어 방을 놓칠 수 있습니다.",
     f"멈추려면 {STOP_KEY} 키(또는 [멈추기])를 누르세요. 처리 중이던 방까지 저장하고 멈춥니다.",
 )
+NOTICE_DESKTOP = "내보내는 동안 PC를 계속 쓰려면 분리 데스크톱(시험 중)을 쓰세요: KakaoTalk-Archive-Desktop.cmd"
 
 
 @dataclass(frozen=True)
@@ -197,8 +198,8 @@ def setting_values(feature: Feature, values: dict) -> dict[str, int]:
     return {o.setting: int(values[o.key]) for o in feature.options if o.setting and values.get(o.key) not in (None, "")}
 
 
-def public_view(defaults: dict[str, object] | None = None) -> dict:
-    """화면에 보낼 기능 목록(JSON으로 바꿀 수 있는 형태). defaults는 setting 옵션의 현재 값(설정 파일에서 읽음)."""
+def public_view(defaults: dict[str, object] | None = None, offer_desktop: bool = False) -> dict:
+    """화면에 보낼 기능 목록(JSON으로 바꿀 수 있는 형태). defaults는 setting 옵션의 현재 값(설정 파일에서 읽음). offer_desktop이면 화면 조작 기능의 안내에 분리 데스크톱을 덧붙인다."""
     defaults = defaults or {}
 
     def opt(o: Option) -> dict:
@@ -210,6 +211,6 @@ def public_view(defaults: dict[str, object] | None = None) -> dict:
 
     return {"groups": [{"id": g, "title": t, "steps": s} for g, t, s in GROUPS],
             "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
-                          "notice": list(f.notice), "graceful": f.graceful_stop, "screen": f.needs_screen,
+                          "notice": [*f.notice, *([NOTICE_DESKTOP] if offer_desktop and f.needs_screen else [])], "graceful": f.graceful_stop, "screen": f.needs_screen,
                           "preview": f.preview, "review": f.review, "approve": f.approve,
                           "options": [opt(o) for o in f.options]} for f in FEATURES]}

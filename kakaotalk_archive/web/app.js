@@ -476,7 +476,7 @@ function renderJob() {
   document.title = done ? "KakaoTalk Archive" : `(실행 중) ${job.title}`;
   ui.elapsed.textContent = `경과 ${duration(job.elapsed)}`;
   ui.warning.hidden = done || !screen;
-  ui.warning.textContent = `지금은 PC를 쓰지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요.`;
+  ui.warning.textContent = `지금은 이 화면을 건드리지 말고, 휴대폰으로 대화를 읽거나 보내지 마세요.`;
   const download = job.feature === "download" && p.download;
   const lines = done ? phaseLines(p) : [];
   const [stats, detail] = download ? downloadProgress(p, done)
@@ -544,9 +544,10 @@ $("open-archive").addEventListener("click", async () => {
 });
 
 $("quit").addEventListener("click", async () => {
-  if (!confirm("종료할까요? 검은 창도 함께 닫힙니다.")) return;
+  if (!confirm("대시보드를 종료할까요?")) return;
   try { await api("/api/quit", {}); } catch (e) { if (!e.offline) return alert(e.message); }
-  $("offline").hidden = false; // 종료되어 연결이 끊긴 것이 정상이다
+  $("offline").textContent = "대시보드를 종료했습니다. 이 탭과 검은 창은 닫아도 됩니다."; // 종료되어 연결이 끊긴 것이 정상이다
+  $("offline").hidden = false;
 });
 
 // 면책 안내는 [확인했습니다]를 누른 뒤부터 한 줄로 접어 둔다
