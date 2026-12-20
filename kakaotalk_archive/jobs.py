@@ -111,6 +111,12 @@ class JobRunner:
         with self._lock:
             job["exitCode"], job["endedAt"] = code, time.time()
 
+    def forget(self) -> None:
+        """끝난 작업의 표시를 지운다(실행 중이면 그대로 둔다)."""
+        with self._lock:
+            if not self.running():
+                self._job = None
+
     def running(self) -> bool:
         return self._job is not None and self._job["endedAt"] is None
 

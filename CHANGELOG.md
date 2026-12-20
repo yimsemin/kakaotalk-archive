@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- 명령줄 `status [--json]`: 접속 없이 백업 폴더, 대화를 마지막으로 확인한 시각, 단계별 시각, 사용자가 해야 할 일을 보고한다(AI 에이전트용). [기계가 읽는 출력과 종료 코드](docs/agent-interface.md) 끝났다는 기록이 없거나 종료 코드가 0이 아닌 지난 `run`은 정상으로 보지 않는다.
+- `cleanup --list`: 허용(`[cleanup] allow`)되지 않은 방이 있으면 5개만이 아니라 모든 방을 파일 수·방 이름과 함께 보여 준다.
+- 명령줄 `desktop --run -- <run 옵션>`(시험 중): 분리 데스크톱 안에서 백업(`run`)을 실행하고 끝나면 분리 데스크톱을 끝내며 `run`의 종료 코드를 돌려준다. `status --json`에 `desktop_job`과 사용자 대기 안내(`desktop_waiting_user`·`desktop_waiting_password`)가 나온다.
+- 명령줄 `refresh --mode text|full [--method] [--yes] [--json]`: 목록 수집→대화 내보내기→첨부 받기→검증을 한 번에 실행하고, 사용자 행동을 시작 직후에 몰아서 요구한다. `status --json`에 `job`·`log_file`·`precautions`·`refresh_method`와 `needs_user`의 `kind`·`since`를 더했다.
+- `status --json`에 `capabilities`(지원 기능 이름 목록)와 `--schema N`을 더하고, 호환 정책과 규격 골든 시험을 뒀다. 대시보드에 `/api/ping`(켜져 있는지 알아보기)을 더하고, 검은 창을 닫거나 로그오프·종료할 때 돌던 작업과 그 아래 프로세스(Chrome 등)를 함께 끝내도록 고쳤다.
+- `refresh --mode files`(파일만)와 `--read-unread`(안읽은 방도 열어서 백업, 기본 끔)를 더하고, `status --json`에 `option_precautions`와 기능 이름 `refresh_files`·`refresh_read_unread`를 더했다. 안내 문구는 짧게 줄였다.
+- `refresh`: 분리 데스크톱 방식에서 톡클라우드 목록 수집(Chrome 로그인)과 대화 내보내기를 동시에 시작하고, 내보낸 대화는 목록 수집이 끝난 뒤 저장한다. `status --json`의 `job`에 `active_stages`를 더해 병렬 단계를 나타내고, 내보내기가 끝나면 그 단계가 바로 빠진다. 분리 데스크톱 작업 중 창 제목을 "카카오톡 백업 진행 중 - 닫지 마세요"로, 끝나면 "카카오톡 백업 끝 - 닫아도 됩니다"로 바꾼다.
+- 백업 폴더 지정·이동: 대시보드의 [폴더 바꾸기]나 `folder` 명령으로 백업을 프로그램 폴더 밖에 두고, 기존 백업을 옮기거나 위치만 바꾼다. 정한 폴더가 없으면 새로 백업하지 않고 알린다.
 - 카카오톡 PC 대화 내보내기(`run`)와 방별 폴더 저장: 증분 병합, 클라우드 ID 또는 PC ID(`pc-…`) 폴더, 이름이 같은 방의 대응 설정(`[match]`), 처리 보고서.
 - 내보내기 정책: 지난번 확인 시각 기준 멈춤 규칙, `--full`, `--since`, 안읽음 읽기(`--only-unread`, `--read-unread`), 연속 실패 중단(중단되면 안읽은 방은 열지 않고, 내보낸 파일은 보관한 뒤 비는 구간을 알리고 저장할지 묻는다), 실패 화면을 남기는 디버그 모드(`--debug`, 기본 꺼짐).
 - 톡클라우드 방 목록 수집(`snapshot`)과 첨부·사진·동영상 다운로드(`download`): 동시 5개, 요청 속도 조절과 429 중단, 이어받기, SHA-256 기록, 바뀐 방만 확인하는 빠른 동기화(`--full`로 전체 확인).

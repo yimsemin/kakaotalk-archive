@@ -13,3 +13,26 @@ from kakaotalk_archive.desktop import NO_SESSION, preflight
 ])
 def test_preflight(enabled, child, remote, mine, action):
     assert preflight(enabled, child, remote, mine)[0] == action
+
+
+from datetime import datetime, timedelta
+
+from kakaotalk_archive.desktop import job_arguments, job_result
+
+
+def test_job_arguments_accept_run_options_and_reject_shell_text():
+    assert job_arguments(["--", "--read-unread", "--since", "2026-01-01", "--yes"]) == ["--read-unread", "--since", "2026-01-01"]
+    for bad in (["--limit", "1&calc"], ["--inside-desktop"], ["a b"]):
+        with pytest.raises(ValueError):
+            job_arguments(bad)
+
+
+def test_job_result_ignores_records_before_the_job_started():
+    since = datetime.now().astimezone()
+    old = {"command": "run", "state": "finished", "exitCode": 0, "startedAt": (since - timedelta(hours=1)).isoformat()}
+    new = {"command": "run", "state": "running", "startedAt": (since + timedelta(seconds=5)).isoformat()}
+    assert job_result(old, since) == ("none", None)
+    assert job_result({**new, "command": "download"}, since) == ("none", None)
+    assert job_result(new, since) == ("running", None)
+    assert job_result({**new, "state": "finished", "exitCode": 3}, since) == ("finished", 3)
+    assert job_result({}, since) == ("none", None)

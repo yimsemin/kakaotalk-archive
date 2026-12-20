@@ -11,6 +11,7 @@ if not defined UVEXE if exist "%LOCALAPPDATA%\Programs\uv\uv.exe" set "UVEXE=%LO
 if not defined UVEXE for /d %%D in ("%APPDATA%\Python\Python3*") do if exist "%%D\Scripts\uv.exe" set "UVEXE=%%D\Scripts\uv.exe"
 if not defined UVEXE for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%D\Scripts\uv.exe" set "UVEXE=%%D\Scripts\uv.exe"
 if defined UVEXE if "%~1"=="desktop" goto desktop
+if defined UVEXE if "%~1"=="job" goto job
 if defined UVEXE goto run
 
 chcp 65001 > nul
@@ -25,6 +26,14 @@ rem Started by KakaoTalk-Archive-Desktop.cmd.
 echo.
 pause
 exit /b
+
+:job
+rem Started inside the separate desktop by "desktop --run". Runs the backup with the given run options, then exits.
+title KakaoTalk backup in progress - do not close this window
+set "JOBARGS="
+for /f "tokens=1,* delims= " %%A in ("%*") do set "JOBARGS=%%B"
+"%UVEXE%" run python -m kakaotalk_archive run --yes --inside-desktop %JOBARGS%
+exit /b %errorlevel%
 
 :run
 set "DASHFLAGS="

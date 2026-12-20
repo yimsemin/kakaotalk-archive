@@ -83,6 +83,16 @@ async def open_session(profile: Path, headed: bool = False, log=print):
             await ctx.close()
 
 
+@asynccontextmanager
+async def session_scope(session, profile: Path, headed: bool = False, log=print):
+    """이미 열린 세션(ctx, page)이 있으면 그것을 쓰고 닫지 않는다. 없으면 새로 열어 쓰고 닫는다."""
+    if session is not None:
+        yield session
+        return
+    async with open_session(profile, headed, log) as opened:
+        yield opened
+
+
 async def fetch_chat_lists(page) -> dict[str, dict]:
     """종류(FILE·MEDIA)별 방 목록 응답."""
     lists = {}
@@ -123,8 +133,8 @@ def parse_rooms(payloads: list[dict]) -> dict[str, dict]:
     return rooms
 
 
-async def collect_snapshot(profile: Path, out: Path, limit: int | None = None, log=print, headed: bool = False) -> dict:
-    async with open_session(profile, headed, log) as (_, page):
+async def collect_snapshot(profile: Path, out: Path, limit: int | None = None, log=print, headed: bool = False, session=None) -> dict:
+    async with session_scope(session, profile, headed, log) as (_, page):
         payloads = list((await fetch_chat_lists(page)).values())
         rooms = parse_rooms(payloads)
         chats = {r["hashedChatId"]: r for r in find_dicts(payloads[0], "hashedChatId")}  # 파일 목록이 있는 방

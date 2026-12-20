@@ -19,18 +19,27 @@ from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
+from .clock import now_iso
+from .control import PROGRESS_FILE
 from .dashboard import LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
+from .jsonio import read_json, write_json
 from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED
 
 ROOT = Path(__file__).resolve().parent.parent
 TITLE = "KakaoTalk Archive 분리 데스크톱 (닫으면 끝납니다 · 최소화하지 마세요)"
 CONSOLE_TITLE = "KakaoTalk Archive 분리 데스크톱 — 이 창을 닫으면 분리 데스크톱도 끝납니다"
+JOB_TITLE = "카카오톡 백업 진행 중 - 닫지 마세요"  # desktop --run의 검은 창. 작업이 끝나면 JOB_DONE_TITLE로 바뀐다
+JOB_DONE_TITLE = "카카오톡 백업 끝 - 닫아도 됩니다"
 DESKTOP_LOCK = "desktop.lock"  # 창을 둘 열면 나중 창이 연결을 가져가므로 하나만 연다
 OWNER_FILE = "desktop.session"  # 이 도구가 만든 분리 데스크톱의 세션 번호와 PC를 켠 시각
 DESKTOP_LOG = "desktop.log"  # 연결부터 종료까지의 기록
 DESKTOP_LOG_LIMIT = 200_000  # 이 크기를 넘으면 새로 쓴다
 NO_SESSION = 0xFFFFFFFF
 DESKTOP_SIZE = (1600, 900)  # 분리 데스크톱 해상도. 화면이 작으면 그에 맞춘다
+JOB_FILE = "desktop_job.json"  # 에이전트가 `desktop --run`의 진행을 읽는 기록(백업 폴더 안)
+JOB_START_WAIT = 300  # 안에서 run이 시작했다는 기록을 기다리는 시간(초)
+INSIDE_KAKAOTALK_WAIT = 90  # 안에서 카카오톡 프로세스가 뜨기를 기다리는 시간(초)
+INSIDE_KAKAOTALK_GRACE = 20  # 프로세스가 뜬 뒤 로그인·목록이 준비되기를 기다리는 시간(초)
 READY_WAIT = 5  # 로그인한 뒤 안의 바탕 화면이 준비되기를 기다리는 시간(초)
 
 SM_CXSCREEN, SM_CYSCREEN = 0, 1
@@ -55,6 +64,40 @@ def preflight(enabled: bool, child_id: int, remote: bool, mine: bool) -> tuple[s
         return "resume", ""
     return "stop", ("다른 프로그램(BetterGI 등)이 분리 데스크톱을 열어 두어 새로 열 수 없습니다. PC에서는 한 번에 하나만 열 수 있습니다.\n"
                     "그 프로그램에서 분리 데스크톱을 끝내거나 PC를 다시 시작한 뒤 실행하세요.")
+
+
+SAFE_ARG = re.compile(r"^[\w.:=/-]+$")
+
+
+def job_arguments(args: list[str]) -> list[str]:
+    """`desktop --run` 뒤에 붙은 run 옵션을 안에서 실행할 수 있게 검사한다. --yes는 안에서 붙이므로 뺀다."""
+    args = [a for a in args if a not in ("--", "--yes")]
+    bad = [a for a in args if not SAFE_ARG.match(a) or a == "--inside-desktop"]
+    if bad:
+        raise ValueError(f"run 옵션으로 쓸 수 없는 값입니다: {' '.join(bad)}")
+    return args
+
+
+def job_result(progress: dict, since: datetime) -> tuple[str, int | None]:
+    """안에서 돌린 run의 진행 기록 → ("none" 아직 시작 기록 없음 | "running" | "finished", 종료 코드).
+    since 이후에 시작한 run의 기록만 인정한다(지난 실행의 기록을 완료로 읽지 않는다)."""
+    try:
+        started = datetime.fromisoformat(progress["startedAt"])
+    except (KeyError, ValueError, TypeError):
+        return "none", None
+    if progress.get("command") != "run" or started < since.astimezone():
+        return "none", None
+    if progress.get("state") == "finished":
+        return "finished", int(progress.get("exitCode", EXIT_STOPPED))
+    return "running", None
+
+
+def write_job(archive: Path, state: str, **fields) -> None:
+    """desktop --run의 단계를 기록한다: waiting_user(사용자 확인·암호 대기) → opening → running → finished/failed."""
+    try:
+        write_json(archive / JOB_FILE, {"state": state, "updatedAt": now_iso(), **fields})
+    except OSError:
+        pass
 
 
 def _child_state() -> tuple[bool, int]:
@@ -189,6 +232,14 @@ def start_kakaotalk() -> None:
         print("카카오톡을 찾지 못했습니다. 직접 켜 주세요.", flush=True)
 
 
+def wait_kakaotalk_inside() -> None:
+    """안에서 run을 돌리기 전에 카카오톡이 뜨고 로그인된 화면이 준비되기를 기다린다. 못 기다려도 run이 화면을 확인하고 중단한다."""
+    deadline = time.time() + INSIDE_KAKAOTALK_WAIT
+    while not _kakaotalk_running() and time.time() < deadline:
+        time.sleep(2)
+    time.sleep(INSIDE_KAKAOTALK_GRACE)
+
+
 def browser_opener(use_edge: bool):
     """고른 브라우저로 주소를 여는 함수. Edge가 없으면 기본 브라우저로 연다."""
     if use_edge:
@@ -199,7 +250,7 @@ def browser_opener(use_edge: bool):
     return webbrowser.open
 
 
-def _start_inside(session: int, use_edge: bool) -> None:
+def _start_inside(session: int, use_edge: bool, job: list[str] | None = None) -> None:
     """분리 데스크톱에서 KakaoTalk-Archive.cmd를 실행한다. 그 안에서 카카오톡과 대시보드가 켜진다.
 
     다른 세션에서 프로그램을 켜려고 작업 스케줄러에 작업을 잠깐 만들었다가 바로 지운다(관리자 권한 불필요).
@@ -216,7 +267,10 @@ def _start_inside(session: int, use_edge: bool) -> None:
     definition.Settings.Priority = 5  # 기본값(7)은 낮은 우선순위로 켜진다
     action = definition.Actions.Create(0)
     action.Path = "cmd.exe"
-    action.Arguments = f'/c ""{ROOT / "KakaoTalk-Archive.cmd"}" inside{" edge" if use_edge else ""}"'
+    if job is None:
+        action.Arguments = f'/c ""{ROOT / "KakaoTalk-Archive.cmd"}" inside{" edge" if use_edge else ""}"'
+    else:
+        action.Arguments = f'/c ""{ROOT / "KakaoTalk-Archive.cmd"}" job {" ".join(job)}"'
     action.WorkingDirectory = str(ROOT)
     name = f"KakaoTalkArchive-desktop-{os.getpid()}"
     task = folder.RegisterTaskDefinition(name, definition, 6, None, None, 3)  # 만들거나 덮어쓰기, 로그인한 사용자로
@@ -355,14 +409,20 @@ def _pump(hwnd, tick=lambda: None) -> None:
 class _Session:
     """창 하나가 떠 있는 동안의 상태: 이 도구의 자식 세션, 안에서 켰는지, 끝내기로 했는지."""
 
-    def __init__(self, events, control, resume: int, use_edge: bool = False) -> None:
+    def __init__(self, events, control, resume: int, use_edge: bool = False, job: list[str] | None = None, archive: Path | None = None) -> None:
         self.events, self.control, self.use_edge = events, control, use_edge
+        self.job, self.archive = job, archive  # job: 안에서 돌릴 run 옵션(None이면 대시보드)
+        self.job_since = datetime.now().astimezone()
+        self.job_code: int | None = None  # 안에서 돌린 run의 종료 코드(끝나기 전에는 None)
+        self.job_started_at: float | None = None
         self.child = resume  # 이 도구의 자식 세션(아직 없으면 NO_SESSION)
         self.started = resume != NO_SESSION  # 이어서 연결할 때는 안의 프로그램을 다시 켜지 않는다
         self.ready_since: float | None = None
         self.ending = False
 
     def tick(self) -> None:
+        if self.job is not None and self.started and self.job_code is None:
+            self._watch_job()
         if self.started or self.events.disconnected:
             return
         if not (self.events.logged_in or self.control.Connected == 1):
@@ -376,16 +436,48 @@ class _Session:
         elif time.time() - self.ready_since >= READY_WAIT:
             self.started = True
             try:
-                _start_inside(child, self.use_edge)
-                _log("분리 데스크톱에서 카카오톡과 대시보드를 켭니다.")
+                _start_inside(child, self.use_edge, self.job)
+                if self.job is None:
+                    _log("분리 데스크톱에서 카카오톡과 대시보드를 켭니다.")
+                else:
+                    self.job_started_at = time.time()
+                    _log("분리 데스크톱에서 카카오톡을 켜고 백업(run)을 실행합니다.")
+                    write_job(self.archive, "running", exitCode=None)
             except Exception as exc:  # 켜지 못해도 연결은 유지하고 직접 할 일을 알린다
                 _log(f"자동으로 켜지 못했습니다({exc}). 분리 데스크톱에서 KakaoTalk-Archive.cmd를 실행하세요: {ROOT}")
+                if self.job is not None:
+                    self._end_job(EXIT_STOPPED, "분리 데스크톱 안에서 run을 시작하지 못했습니다.")
+
+    def _current_job(self) -> str:
+        """지금 끝내면 중단되는 작업 이름(없으면 빈 문자열)."""
+        if self.job is not None:
+            return "백업(run)" if self.started and self.job_code is None else ""
+        return _running_job(self.child)
+
+    def _watch_job(self) -> None:
+        state, code = job_result(read_json(self.archive / PROGRESS_FILE), self.job_since)
+        if state == "finished":
+            self._end_job(code, f"안에서 돌린 백업(run)이 끝났습니다(종료 코드 {code}).")
+        elif state == "none" and time.time() - (self.job_started_at or time.time()) > JOB_START_WAIT:
+            self._end_job(EXIT_STOPPED, f"안에서 run이 {JOB_START_WAIT}초 안에 시작하지 않았습니다(카카오톡 로그인·uv 설치를 분리 데스크톱 안에서 확인하세요).")
+
+    def _end_job(self, code: int, text: str) -> None:
+        """run이 끝났거나 시작하지 못했다: 결과를 기록하고 창을 닫아 분리 데스크톱을 끝낸다."""
+        self.job_code, self.ending = code, True
+        _log(text)
+        write_job(self.archive, "finished" if self.job_started_at else "failed", exitCode=code, message=text)
+        _set_window_title(JOB_DONE_TITLE)
+        user32 = ctypes.WinDLL("user32")
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW(self.events.hwnd, WM_CLOSE, 0, 0)
 
     def may_close(self) -> bool:
+        if self.ending:  # 작업이 끝나 우리가 닫는 것이다
+            return True
         if self.events.disconnected or self.child == NO_SESSION:
             return True
         _log("창 닫기를 눌렀습니다. 끝낼지 묻습니다.")
-        self.ending = _ask(_end_question(_running_job(self.child), disconnected=False))
+        self.ending = _ask(_end_question(self._current_job(), disconnected=False))
         _log("[예]를 선택했습니다." if self.ending else "[아니요]를 선택해 창을 그대로 둡니다.")
         return self.ending or self.events.disconnected
 
@@ -401,7 +493,10 @@ class _Session:
             _end(self.child)
         else:
             _log(("연결이 끊겨 " if self.events.disconnected else "") + "창이 닫혔습니다.")
-            job = _running_job(self.child)
+            if self.job is not None and self.job_code is None and self.started and self.events.disconnected:
+                _log("연결이 끊겼지만 분리 데스크톱 안의 백업(run)은 계속됩니다. 끝나면 status --json으로 확인하고, 분리 데스크톱은 연결해서 끝내세요.")
+                return
+            job = self._current_job()
             if not job or _ask(_end_question(job, disconnected=True)):
                 _end(self.child)
             else:
@@ -438,6 +533,17 @@ def _key(choices: str) -> str:
             return key
 
 
+def _confirm_job(resume: bool, job: list[str]) -> str:
+    """에이전트가 요청한 백업의 확인. "enter"(시작) / "n"(취소)."""
+    print("\n분리 데스크톱을 열고 그 안에서 카카오톡을 켜 백업(run)을 실행합니다. 끝나면 분리 데스크톱도 끝납니다.\n"
+          f"  run 옵션: {' '.join(job) or '(없음)'}\n"
+          "  - 기존 화면의 카카오톡이 로그아웃될 수 있습니다.\n"
+          "  - 분리 데스크톱 창이 뜨면 Windows 암호를 직접 입력하세요.\n"
+          + ("  - 켜 둔 분리 데스크톱이 있어 그 안에서 실행합니다.\n" if resume else "") +
+          "\n[Enter] 시작   [N] 취소", flush=True)
+    return _key("n")
+
+
 def _confirm_start(resume: bool) -> str:
     """무엇이 켜지는지 알리고 고르게 한다. "enter"(열기) / "b"(Edge로 열기) / "n"(취소)."""
     if resume:
@@ -452,8 +558,8 @@ def _confirm_start(resume: bool) -> str:
     return _key("bn")
 
 
-def open_desktop() -> int:
-    """분리 데스크톱 창을 열고 닫힐 때까지 기다린다."""
+def open_desktop(job: list[str] | None = None, archive: Path | None = None) -> int:
+    """분리 데스크톱 창을 열고 닫힐 때까지 기다린다. job이 있으면 안에서 그 옵션으로 run을 돌리고, 끝나면 분리 데스크톱을 끝내며 run의 종료 코드를 돌려준다."""
     lock = _try_lock(LOG_DIR / DESKTOP_LOCK)
     if lock is None:
         print("분리 데스크톱 창이 이미 열려 있습니다. 작업 표시줄에서 확인하세요.", flush=True)
@@ -463,10 +569,10 @@ def open_desktop() -> int:
         if log.exists() and log.stat().st_size > DESKTOP_LOG_LIMIT:
             log.unlink()
         _log(f"---- {datetime.now():%Y-%m-%d} 분리 데스크톱 실행")
-        return _open()
+        return _open(job, archive)
 
 
-def _open() -> int:
+def _open(job: list[str] | None = None, archive: Path | None = None) -> int:
     _set_window_title(CONSOLE_TITLE)
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     user32 = ctypes.windll.user32
@@ -478,15 +584,26 @@ def _open() -> int:
     action, message = preflight(enabled, child, _in_remote_session(), _is_mine(child))
     if action == "stop":
         _log(message)
+        if job is not None:
+            write_job(archive, "failed", exitCode=EXIT_STOPPED, message=message)
+            return EXIT_STOPPED
         return EXIT_PROBLEM
     resume = action == "resume"
-    choice = _confirm_start(resume)
+    if job is not None:
+        _set_window_title(JOB_TITLE)
+        write_job(archive, "waiting_user", message="검은 창에서 Enter를 누르고, 분리 데스크톱 창에서 Windows 암호를 입력해야 합니다.")
+    choice = _confirm_job(resume, job) if job is not None else _confirm_start(resume)
     if choice == "n":
         _log("열지 않았습니다.")
+        if job is not None:
+            write_job(archive, "failed", exitCode=EXIT_STOPPED, message="사용자가 취소했습니다.")
         return EXIT_STOPPED
     if not resume:
         if problem := _close_dashboard():
             _log(problem)
+            if job is not None:
+                write_job(archive, "failed", exitCode=EXIT_STOPPED, message=problem)
+                return EXIT_STOPPED
             return EXIT_PROBLEM
         _close_kakaotalk()
 
@@ -499,17 +616,30 @@ def _open() -> int:
         hwnd, control = create_window(width, height)
         events = _Events(control, hwnd)
         connection = comtypes.client.GetEvents(control, events)
-        session = _Session(events, control, child if resume else NO_SESSION, choice == "b")
+        session = _Session(events, control, child if resume else NO_SESSION, choice == "b", job, archive)
         callbacks = _confirm_close(hwnd, session.may_close), _on_console_close(session)
+        if job is not None:
+            write_job(archive, "opening", message="분리 데스크톱 창에서 Windows 암호를 입력하면 이어서 진행합니다.")
         _log("분리 데스크톱에 연결합니다. Windows 암호를 물으면 직접 입력하세요.")
         control.Connect()
         _pump(hwnd, session.tick)
         session.finish()
     except (OSError, comtypes.COMError) as exc:
         _log(f"분리 데스크톱을 열지 못함: {exc}")
+        if job is not None:
+            write_job(archive, "failed", exitCode=EXIT_PROBLEM, message=str(exc))
         return EXIT_PROBLEM
     del connection, callbacks  # 창이 닫힐 때까지 이벤트 연결과 콜백을 유지한다
     if session.child == NO_SESSION:
         _log("분리 데스크톱에 로그인하지 못한 채 창이 닫혔습니다.")
+        if job is not None:
+            write_job(archive, "failed", exitCode=EXIT_STOPPED, message="분리 데스크톱에 로그인하지 못했습니다(암호 입력 전에 창이 닫힘).")
+            return EXIT_STOPPED
         return EXIT_PROBLEM
+    if job is not None:
+        if session.job_code is None:  # run이 끝나기 전에 사용자가 창을 닫았다
+            write_job(archive, "failed", exitCode=EXIT_STOPPED, message="백업(run)이 끝나기 전에 분리 데스크톱이 닫혔습니다. status --json으로 상태를 확인하세요.")
+            _log("백업(run)이 끝나기 전에 분리 데스크톱이 닫혔습니다.")
+            return EXIT_STOPPED
+        return session.job_code
     return EXIT_OK

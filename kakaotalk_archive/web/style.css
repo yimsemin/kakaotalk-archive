@@ -77,6 +77,9 @@ details[open] > summary { margin-bottom: var(--s3); }
 #disclaimer[open] > summary { margin-bottom: var(--s1); }
 #disclaimer .btn { margin-top: var(--s2); color: inherit; border-color: currentColor; }
 .rooms { margin-top: var(--s4); }
+.folder { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin-bottom: var(--s3); }
+.path { overflow-wrap: anywhere; word-break: break-all; }
+.folder-plan { display: grid; gap: var(--s2); margin-bottom: var(--s3); }
 table.data { width: 100%; border-collapse: collapse; }
 table.data th, table.data td { padding: var(--s2) var(--s3); text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.data thead th { color: var(--muted); font-weight: 400; }

@@ -45,6 +45,11 @@
       <h2 id="h-status">백업 현황</h2>
       <button id="open-archive" type="button" class="btn btn--ghost">백업 폴더 열기</button>
     </div>
+    <div class="folder">
+      <span>백업 폴더: <span id="folder-path" class="path"></span></span>
+      <button id="folder-change" type="button" class="btn btn--ghost btn--small" hidden>폴더 바꾸기</button>
+    </div>
+    <div id="folder-plan" aria-live="polite"></div>
     <div id="status"><p class="muted">불러오는 중…</p></div>
   </section>
 

@@ -223,3 +223,15 @@ def test_candidate_csv_protects_excel_text_and_preserves_original_identifiers(tm
     rows = list(csv.reader(contents.splitlines()))
     assert [row[:3] for row in rows[1:]] == [[f"\t{room_id}", f"\t{name}", f"\t{title}"] for name in names]
     assert read_list(out) == {room_id: set(names)}
+
+
+def test_list_outside_allow_shows_every_room_with_title(tmp_path):
+    for n in range(7):
+        (tmp_path / f"room{n}_방{n}").mkdir()
+    listing = tmp_path / "list.csv"
+    listing.write_text("방 ID,백업 파일명\n" + "".join(f"room{n},a{n}.bin\n" for n in range(7)), encoding="utf-8-sig")
+    with pytest.raises(CleanupError) as err:
+        asyncio.run(run_cleanup_list(None, tmp_path, listing, Policy(cleanup_allow={"room0"}), ("FILE",), 0, None, log=quiet))
+    text = str(err.value)
+    assert all(f"room{n}  파일 1개  방{n}" in text for n in range(1, 7)) and "room0  파일" not in text
+    assert "(6개, 목록 전체 7개 중 허용 1개)" in text
