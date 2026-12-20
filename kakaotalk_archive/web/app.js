@@ -133,7 +133,7 @@ const todo = (text, label, onclick) => h("div", { class: "callout callout--warn 
 
 function todoItems(status, data) {
   const items = status.pendingExports ? [pendingBox(status)] : [];
-  if (!data.computing && !data.roomDetails.length) items.push(todo("아직 백업이 없습니다. 아래 백업을 1번부터 차례로 실행하세요. 첫 대화 내보내기는 ‘더 많은 설정’의 ‘처리할 최대 방 수’를 3~5로 두고 시험해 보세요."));
+  if (!data.computing && !data.roomDetails.length) items.push(todo("아직 백업이 없습니다. 백업을 저장할 곳을 바꾸려면 먼저 아래 ‘백업 현황’의 [폴더 바꾸기]를 누르세요. 아래 백업을 1번부터 차례로 실행하세요. 첫 대화 내보내기는 ‘더 많은 설정’의 ‘처리할 최대 방 수’를 3~5로 두고 시험해 보세요."));
   const last = status.lastRun;
   if (last && (last.failed || last.stopped)) items.push(todo(last.failed ? `지난 대화 내보내기에서 방 ${number(last.failed)}개를 내보내지 못했습니다.` : "지난 대화 내보내기가 중간에 멈췄습니다.", "같은 구간 다시 고르기", retryLastRange));
   const changedAt = [data.lastBackupAt, status.syncAt].filter(Boolean).sort().pop();
@@ -163,12 +163,55 @@ function refill(box, ...kids) {
   box.querySelectorAll("details").forEach((d, i) => { d.open = !!open[i]; });
 }
 
-function renderStatus(status, data) {
-  const key = JSON.stringify([status, data]);
+// 백업 폴더: 선택 창은 서버(이 PC)가 열고, 화면은 보여 준 계획을 승인만 한다
+function renderFolder(folder) {
+  $("folder-path").textContent = folder.path;
+  $("folder-change").hidden = !folder.changeable;
+}
+
+function folderPlan(plan) {
+  const box = $("folder-plan");
+  const close = () => box.replaceChildren();
+  const apply = (action) => async () => {
+    if (action.id === "move" && !window.confirm(`백업을 아래 폴더로 옮길까요?\n${plan.path}`)) return;
+    try {
+      render(await api("/api/folder/apply", { planId: plan.planId, action: action.id }));
+      close();
+      if (action.id === "move") window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) { alert(e.message); }
+  };
+  box.replaceChildren(h("div", { class: "callout folder-plan" },
+    h("p", {}, "새 백업 폴더: ", h("strong", { class: "path", text: plan.path })),
+    plan.lines.map((text) => h("p", { text })),
+    plan.warning ? h("p", { class: "alert", text: plan.warning }) : null,
+    h("div", { class: "feature-actions" },
+      plan.actions.map((action, i) => h("button", { type: "button", class: `btn${i ? " btn--ghost" : ""}`, text: action.label, onclick: apply(action) })),
+      h("button", { type: "button", class: "btn btn--ghost", text: "취소", onclick: close }))));
+}
+
+async function chooseFolder() {
+  const button = $("folder-change"), box = $("folder-plan");
+  button.dataset.busy = "true";
+  button.disabled = true;
+  box.replaceChildren(h("p", { class: "muted", text: "폴더 선택 창을 열었습니다. 보이지 않으면 작업 표시줄을 확인하세요." }));
+  try {
+    const plan = await api("/api/folder/pick", {});
+    if (plan.planId) folderPlan(plan);
+    else box.replaceChildren();
+  } catch (e) {
+    box.replaceChildren(h("p", { class: "error", role: "alert", text: e.message }));
+  } finally {
+    delete button.dataset.busy;
+    button.disabled = !!job && job.state !== "done";
+  }
+}
+
+function renderStatus(status, data, folder) {
+  const key = JSON.stringify([status, data, folder]);
   if (key === lastStatus) return; // 바뀐 것이 없으면 다시 그리지 않는다(누르고 있는 버튼이 풀리지 않게)
   lastStatus = key;
   if (!data.computing) updateRoomOptions($("cleanup-room"), data.roomDetails.filter((room) => room.attachments), "모든 방");
-  const items = todoItems(status, data);
+  const items = folder.error ? [todo(folder.error, "폴더 바꾸기로 가기", () => $("h-status").scrollIntoView({ behavior: "smooth" }))] : todoItems(status, data);
   $("todo").hidden = !items.length;
   $("todo-list").replaceChildren(...items);
   for (const [id, read] of Object.entries(LAST_DONE)) $(`last-${id}`).textContent = read(status) ? ago(read(status)) : "아직 안 함";
@@ -430,7 +473,8 @@ function totalLine(p) {
   return `내보낸 방 ${(w.exported ?? 0) + (u.exported ?? 0)}개 · 실패 ${(w.failures ?? 0) + (u.failures ?? 0)}개`;
 }
 
-function progressText(p) {
+function progressText(p, feature) {
+  if (feature === "folder") return ["백업 폴더를 옮기는 중", "끝날 때까지 이 창과 검은 창을 닫지 마세요. 진행 상황은 아래 로그에 나옵니다."];
   const lines = phaseLines(p).join("\n"), w = (p.phases || {}).walk || {};
   switch (p.phase) {
     case "walk": return [lines, w.autoStop ? `바뀌지 않은 방이 연속 ${w.unchanged}/${w.unchangedLimit}개 — ${w.unchangedLimit}개가 되면 자동 종료` : "목록 끝까지 처리합니다."];
@@ -451,6 +495,7 @@ function downloadProgress(p, done) {
 }
 
 function resultText(job, p) {
+  if (job.forced && job.feature === "folder") return ["bad", "옮기기를 중단했습니다. 아래 ‘백업 현황’의 백업 폴더를 확인하고 필요하면 다시 옮기세요."];
   if (job.forced && job.feature === "cleanup") return ["bad", "휴지통 이동을 중단했습니다. 톡클라우드 휴지통에서 이동된 항목을 확인하세요."];
   if (job.forced && job.feature === "download") return ["bad", "첨부 받기를 중단했습니다. 다시 실행하면 이어서 받습니다."];
   if (job.forced) return ["bad", "강제로 종료했습니다. 카카오톡에 저장 창이 남아 있으면 직접 닫으세요."];
@@ -480,7 +525,7 @@ function renderJob() {
   const download = job.feature === "download" && p.download;
   const lines = done ? phaseLines(p) : [];
   const [stats, detail] = download ? downloadProgress(p, done)
-    : done ? [lines.length ? totalLine(p) : "", lines.join("\n")] : progressText(p);
+    : done ? [lines.length ? totalLine(p) : "", lines.join("\n")] : progressText(p, job.feature);
   ui.stats.textContent = stats;
   ui.stats.hidden = !ui.stats.textContent;
   ui.detail.textContent = detail;
@@ -509,7 +554,11 @@ function renderJob() {
 }
 
 function render(data) {
-  if (data) { job = data.job; renderStatus(data.status, data.data); renderLastRange(data.status); }
+  if (data) {
+    job = data.job;
+    renderFolder(data.folder);
+    if (data.status) { renderStatus(data.status, data.data, data.folder); renderLastRange(data.status); }
+  }
   renderJob();
   const running = job && job.state !== "done";
   document.querySelectorAll(".pending-save").forEach((box) => { box.hidden = !!running; }); // 작업 중에는 파일이 늘어나는 중이다
@@ -524,6 +573,8 @@ function render(data) {
     if (g.id === liveGroup && !live) btn.append(h("span", { class: "live", text: "실행 중" }));
     else if (g.id !== liveGroup && live) live.remove();
   }
+  $("folder-change").disabled = !!running || $("folder-change").dataset.busy === "true";
+  if (running) $("folder-plan").replaceChildren();
   $("quit").disabled = !!running;
   $("quit").title = running ? "작업이 실행 중입니다. 먼저 멈추세요" : "";
 }
@@ -542,6 +593,8 @@ async function poll() {
 $("open-archive").addEventListener("click", async () => {
   try { await api("/api/open", {}); } catch (e) { alert(e.message); }
 });
+
+$("folder-change").addEventListener("click", chooseFolder);
 
 $("quit").addEventListener("click", async () => {
   if (!confirm("대시보드를 종료할까요?")) return;

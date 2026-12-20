@@ -8,6 +8,7 @@ Python이 직접 디스크에 스트리밍해 받는다(큰 파일이 브라우�
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import os
 import random
@@ -281,9 +282,19 @@ def _select_targets(lists: dict[str, dict], rooms_filter: set[str] | None, polic
     return targets[:limit_rooms] if limit_rooms else targets
 
 
+@asynccontextmanager
+async def _scope(session, profile: Path, headed: bool, log):
+    """열려 있는 톡클라우드 세션이 있으면 그것을 쓰고, 없으면 새로 연다."""
+    if session is not None:
+        yield session
+        return
+    async with open_session(profile, headed, log) as opened:
+        yield opened
+
+
 async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None, policy: Policy, limit_rooms: int | None,
                        dry_run: bool, headed: bool, log=print, delay: float = 0.5, max_items: int = 0, max_gb: float = 0,
-                       workers: int = MAX_WORKERS, full: bool = False, progress=None) -> Stats:
+                       workers: int = MAX_WORKERS, full: bool = False, progress=None, session=None) -> Stats:
     for stale in root.glob("*/*/*.part"):  # 이전 실행이 비정상 종료하며 남긴 받다 만 파일
         stale.unlink(missing_ok=True)
     total = Stats()
@@ -308,7 +319,7 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
     pacer = Pacer(delay)
     budget = Budget(max_items, int(max_gb * 1e9))
     publish(force=True)
-    async with open_session(profile, headed, log) as (ctx, page):
+    async with _scope(session, profile, headed, log) as (ctx, page):
         targets = _select_targets(await fetch_chat_lists(page), rooms_filter, policy, limit_rooms)
         target_count = len(targets)
         publish(force=True)

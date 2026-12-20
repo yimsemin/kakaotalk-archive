@@ -26,6 +26,7 @@ from .features import (CLEANUP_APPROVE_PATH, CLEANUP_PREVIEW_PATH, SUGGEST_PATH,
                        public_view, setting_values)
 from .jobs import JobBusy, JobRunner
 from .jsonio import read_json, write_text
+from .location import KEEP, MOVE, Plan, archive_path, configured_path, pick_folder, plan_change, size_text, use_folder
 from .naming import is_local_id
 from .store import ATTACHMENTS_FILE, load_index
 from .verify import SUMMARY_FILE
@@ -161,16 +162,110 @@ def open_folder(path: Path) -> None:
         subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=False)
 
 
+def _plan_view(plan_id: str, plan: Plan) -> dict:
+    """폴더를 고른 뒤 화면에 보여 줄 확인 내용과 선택지."""
+    amount = f"파일 {plan.files:,}개 · {size_text(plan.size)}"
+    lines, actions = [], []
+    if plan.subfolder:
+        lines.append(f"고른 폴더에 다른 파일이 있어 그 안의 {plan.target.name} 폴더를 씁니다.")
+    if plan.existing_backup:
+        lines.append("그 폴더에는 이미 백업이 있습니다. 그 백업을 이어서 씁니다. 지금 백업 폴더의 파일은 그대로 남고 합쳐지지 않습니다.")
+        actions.append({"id": KEEP, "label": "그 백업 쓰기"})
+    elif plan.files:
+        lines.append(f"지금 백업: {amount}")
+        if plan.can_move:
+            lines.append("옮기면 새 폴더에서 이어서 백업하고 원래 폴더는 없어집니다. 다른 드라이브면 복사해 대조한 뒤 지우므로 오래 걸릴 수 있습니다.")
+            actions.append({"id": MOVE, "label": "백업 옮기기"})
+        else:
+            lines.append(plan.move_blocked)
+        lines.append("옮기지 않으면 지금 파일은 원래 폴더에 남고, 새 폴더는 처음부터 백업합니다.")
+        actions.append({"id": KEEP, "label": "옮기지 않고 위치만 바꾸기"})
+    else:
+        actions.append({"id": KEEP, "label": "이 폴더 쓰기"})
+    return {"planId": plan_id, "path": str(plan.target), "lines": lines, "warning": plan.warning, "actions": actions}
+
+
 class Dashboard:
-    def __init__(self, archive: Path, config: Path) -> None:
-        self.archive, self.config = archive, config
+    def __init__(self, archive: Path | None, config: Path) -> None:
+        """archive가 None이면 설정의 백업 폴더를 따르고, 화면에서 바꿀 수 있다."""
+        self.config, self._follow_config, self.folder_error = config, archive is None, ""
+        self.archive = archive or Path("archive")
+        self.picker = pick_folder
+        self._picking = threading.Lock()
+        self._plan: tuple[str, Plan] | None = None
         self.token = secrets.token_urlsafe(24)
-        self.runner = JobRunner(archive, LOG_DIR)
-        self.stats = StatsCache(archive)
+        self.runner = JobRunner(self.archive, LOG_DIR)
+        self.stats = StatsCache(self.archive)
         self.opener = open_folder
         self.quit_event = threading.Event()
         self._review_lock = threading.Lock()
         self._cleanup_review: tuple[str, list[str]] | None = None
+        self.refresh_folder()
+
+    def refresh_folder(self) -> None:
+        """설정의 백업 폴더가 바뀌었으면(화면·명령줄·파일 수정) 따라간다. 작업 중에는 바꾸지 않는다."""
+        if not self._follow_config or self.runner.running():
+            return
+        try:
+            path, error = archive_path(self.config), ""
+        except ConfigError as exc:
+            error = str(exc)
+            try:
+                path = configured_path(self.config)
+            except ConfigError:
+                path = self.archive
+        self.folder_error = error
+        if path != self.archive:
+            self.archive = self.runner.archive = path
+            self.stats = StatsCache(path)
+            with self._review_lock:
+                self._cleanup_review = None
+
+    def require_folder(self) -> None:
+        self.refresh_folder()
+        if self.folder_error:
+            raise FeatureError(self.folder_error)
+
+    def choose_folder(self) -> dict:
+        """폴더 선택 창을 열고, 고른 폴더로 바꾸면 무엇이 일어나는지 돌려준다(아직 바꾸지 않는다)."""
+        if not self._follow_config:
+            raise FeatureError("--archive로 켠 대시보드에서는 백업 폴더를 바꿀 수 없습니다.")
+        if self.runner.running():
+            raise JobBusy("실행 중인 작업이 끝난 뒤 백업 폴더를 바꿀 수 있습니다.")
+        if not self._picking.acquire(blocking=False):
+            raise JobBusy("폴더 선택 창이 이미 열려 있습니다. 작업 표시줄을 확인하세요.")
+        try:
+            self._plan = None
+            chosen = self.picker(self.archive)
+            if chosen is None:
+                return {"planId": None}
+            plan = plan_change(self.config, chosen)
+        except ConfigError as exc:
+            raise FeatureError(str(exc)) from exc
+        finally:
+            self._picking.release()
+        self._plan = secrets.token_urlsafe(24), plan
+        return _plan_view(*self._plan)
+
+    def change_folder(self, body: dict) -> None:
+        """choose_folder가 보여 준 계획대로 바꾼다. 경로는 화면이 아니라 서버가 보관한 계획에서 가져온다."""
+        review, action = self._plan, body.get("action")
+        if review is None or body.get("planId") != review[0] or action not in (MOVE, KEEP):
+            raise FeatureError("폴더를 다시 고르세요.")
+        if self.runner.running():
+            raise JobBusy("실행 중인 작업이 끝난 뒤 백업 폴더를 바꿀 수 있습니다.")
+        plan = review[1]
+        if action == MOVE:
+            command = [sys.executable, "-m", "kakaotalk_archive", "--config", str(self.config), "folder", str(plan.target), "--move"]
+            self.runner.start("folder", "백업 폴더 옮기기", command, False)
+        else:
+            try:
+                use_folder(self.config, plan)
+            except ConfigError as exc:
+                raise FeatureError(str(exc)) from exc
+            self.runner.forget()  # 끝난 작업의 결과는 이전 폴더 것이다
+            self.refresh_folder()
+        self._plan = None
 
     def features_view(self) -> dict:
         try:
@@ -182,10 +277,15 @@ class Dashboard:
         return view | {"stopKey": STOP_KEY, "cleanupRooms": cleanup_rooms}
 
     def state(self) -> dict:
+        self.refresh_folder()
         job = self.runner.snapshot()
-        return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "job": job}
+        folder = {"path": str(self.archive.resolve()), "error": self.folder_error, "changeable": self._follow_config}
+        if job and job["feature"] == "folder" and job["state"] != "done":  # 옮기는 중에 파일을 열면 옮기지 못한다
+            return {"status": None, "data": None, "folder": folder, "job": job}
+        return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "folder": folder, "job": job}
 
     def open_archive(self, report: bool = False) -> None:
+        self.require_folder()
         if not self.archive.is_dir():
             raise FeatureError("백업 폴더가 아직 없습니다. 먼저 대화를 내보내세요.")
         target = self.archive / "verify.md" if report else self.archive
@@ -195,6 +295,7 @@ class Dashboard:
 
     def start_job(self, body: dict) -> None:
         feature = get_feature(str(body.get("feature", "")))
+        self.require_folder()
         values = body.get("values", {})
         if not isinstance(values, dict):
             raise FeatureError("설정 형식이 올바르지 않습니다")
@@ -214,6 +315,7 @@ class Dashboard:
 
     def save_pending(self, body: dict) -> None:
         """중단되어 보관 중인 내보내기를 백업에 저장한다(카카오톡은 조작하지 않는다)."""
+        self.require_folder()
         if body.get("confirmed") is not True:
             raise FeatureError("저장하면 비는 구간을 확인하고 저장을 승인하세요.")
         base = [sys.executable, "-m", "kakaotalk_archive", "--archive", str(self.archive)]
@@ -222,6 +324,7 @@ class Dashboard:
     def suggest_attachments(self, values: dict) -> dict:
         from .cleanup import CleanupError, room_totals, suggest, write_suggestions
 
+        self.require_folder()
         if self.runner.running():
             raise JobBusy("백업이 바뀔 수 있어 실행 중인 작업이 끝난 뒤 후보를 찾을 수 있습니다.")
         room = values.get("room", "")
@@ -242,6 +345,7 @@ class Dashboard:
     def preview_cleanup(self, values: dict) -> dict:
         from .cleanup import KIND_LABELS, CleanupError, prepare_cleanup
 
+        self.require_folder()
         if self.runner.running():
             raise JobBusy("실행 중인 작업이 끝난 뒤 후보를 확인하세요.")
         with self._review_lock:
@@ -322,6 +426,9 @@ class Dashboard:
                         if name == "index.html":  # 토큰은 첫 화면에만 넣는다(다른 사이트가 스크립트로 가져가도 보이지 않게)
                             text = text.replace("{{TOKEN}}", dash.token)
                         self._send(200, text.encode("utf-8"), ctype)
+                elif path == "/api/ping":  # 켜져 있는 대시보드를 알아보는 용도. 토큰 없이 Host만 확인하고 상태는 담지 않는다
+                    if self._guard(False):
+                        self._json(200, {"ok": True, "tool": "kakaotalk-archive", "session": _windows_session()})
                 elif path in ("/api/features", "/api/state"):
                     if self._guard(True):
                         self._json(200, dash.features_view() if path == "/api/features" else dash.state())
@@ -352,6 +459,10 @@ class Dashboard:
                         return self._json(200, dash.preview_cleanup(body))
                     elif path == CLEANUP_APPROVE_PATH:
                         dash.approve_cleanup(body)
+                    elif path == "/api/folder/pick":
+                        return self._json(200, dash.choose_folder())
+                    elif path == "/api/folder/apply":
+                        dash.change_folder(body)
                     elif path == "/api/stop":
                         dash.runner.stop(force=body.get("force") is True)
                     elif path == "/api/open":
@@ -400,6 +511,25 @@ def _try_lock(path: Path):
         handle.close()
         return None
     return handle
+
+
+def _on_console_close(dash: "Dashboard"):
+    """검은 창을 닫거나 로그오프·시스템 종료를 하면 돌고 있는 작업과 그 아래 프로세스(Chrome 등)를 함께 끝낸다. 돌려준 콜백은 붙들고 있어야 한다."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+    def handle(event):
+        if event in (2, 5, 6):  # 창 닫기, 로그오프, 종료
+            dash.runner.shutdown()
+        return False
+
+    callback = handler_type(handle)
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(callback, True)
+    return callback
 
 
 def _windows_session() -> int:
@@ -472,6 +602,7 @@ def _serve(archive: Path, config: Path, port: int, open_browser: bool, url_file:
     server = _bind(dash, port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    close_handler = _on_console_close(dash)  # noqa: F841  창이 닫혀도 작업을 남기지 않기 위한 콜백(변수로 붙들어 둔다)
     write_text(url_file, f"{url}\n{_windows_session()}")
     _set_window_title(WINDOW_TITLE)
     bar = "=" * 60

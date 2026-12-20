@@ -15,8 +15,9 @@
 ## 준비(카카오톡을 건드리지 않는다)
 
 1. 프로젝트 루트에서 `uv sync`로 환경을 준비한다. 변경 범위에 맞는 로컬 검사는 [검증 기록](verification.md)에 따른다.
-2. 톡클라우드 스냅샷을 새로 만든다: `uv run python -m kakaotalk_archive snapshot --headed`. 로그인 세션이 창을 닫으면 사라지므로(창 없는 실행은 로그인되지 않음) 항상 `--headed`로 실행하고, 창이 로그인을 요구하면 사용자가 로그인하게 한다.
-3. `snapshot`·`download`·승인한 `cleanup`은 같은 `.browser-profile`을 쓰므로 한 번에 하나만 실행한다. 명령줄의 `download`는 카카오톡 순회와 독립적으로 실행할 수 있다. 받기 옵션은 [README](../README.md#명령줄로-쓰기)에 있다.
+2. 백업 폴더를 확인한다: `uv run python -m kakaotalk_archive folder`. 이 문서의 `archive/`는 그 폴더를 뜻한다.
+3. 톡클라우드 스냅샷을 새로 만든다: `uv run python -m kakaotalk_archive snapshot --headed`. 로그인 세션이 창을 닫으면 사라지므로(창 없는 실행은 로그인되지 않음) 항상 `--headed`로 실행하고, 창이 로그인을 요구하면 사용자가 로그인하게 한다.
+4. `snapshot`·`download`·승인한 `cleanup`은 같은 `.browser-profile`을 쓰므로 한 번에 하나만 실행한다. 명령줄의 `download`는 카카오톡 순회와 독립적으로 실행할 수 있다. 받기 옵션은 [README](../README.md#명령줄로-쓰기)에 있다.
 
 ## 실행
 

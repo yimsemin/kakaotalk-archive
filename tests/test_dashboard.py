@@ -418,3 +418,23 @@ def test_job_log_is_also_saved_to_a_file_and_old_files_are_pruned(tmp_path, monk
     assert len(files) == 2 and "20200101-000000_a.log" not in files  # 가장 오래된 것부터 지운다
     saved = (log_dir / files[-1]).read_text(encoding="utf-8")
     assert saved.rstrip().endswith("파일에도 남김") and job["logFile"] == f"logs/{files[-1]}"
+
+
+def test_ping_identifies_a_running_dashboard_without_token_or_state(tmp_path):
+    import threading
+    import urllib.request
+
+    dash = dashboard.Dashboard(tmp_path / "archive", tmp_path / "config.toml")
+    server = dashboard._bind(dash, 18765)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        body = json.loads(opener.open(f"http://127.0.0.1:{port}/api/ping", timeout=5).read())
+        assert body["ok"] is True and body["tool"] == "kakaotalk-archive" and set(body) == {"ok", "tool", "session"}
+        with pytest.raises(urllib.error.HTTPError) as err:  # 상태는 토큰 없이 읽지 못한다
+            opener.open(f"http://127.0.0.1:{port}/api/state", timeout=5)
+        assert err.value.code == 403
+    finally:
+        server.shutdown()
+        server.server_close()

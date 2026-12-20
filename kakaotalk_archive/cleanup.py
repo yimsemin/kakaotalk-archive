@@ -314,13 +314,26 @@ async def run_cleanup(profile: Path, root: Path, room_id: str, policy: Policy, k
     return plan
 
 
+def outside_message(root: Path, targets: dict[str, set[str]], outside: list[str], policy: Policy) -> str:
+    """allow에 없는 방을 모두(방 이름·파일 수 병기) 보여 주고, 허용하려면 allow에 넣을 줄을 함께 안내한다."""
+    def title(room_id: str) -> str:
+        found = [d.name[len(room_id) + 1:] for d in root.glob(f"{room_id}_*") if d.is_dir()]
+        return found[0] if len(found) == 1 else ""
+
+    lines = [f"설정의 [cleanup] allow에 없는 방이 목록에 있습니다({len(outside)}개, 목록 전체 {len(targets)}개 중 허용 {len(targets) - len(outside)}개):"]
+    lines += [f"  {room_id}  파일 {len(targets[room_id])}개  {title(room_id)}" for room_id in outside]
+    keep = sorted(set(policy.cleanup_allow))
+    lines.append("허용하려면 config.local.toml의 [cleanup] allow에 방 ID를 넣으세요(허용하지 않을 방은 목록 CSV에서 줄을 지워도 됩니다). 지금 허용: " + (", ".join(keep) or "없음"))
+    return "\n".join(lines)
+
+
 async def run_cleanup_list(profile: Path, root: Path, list_path: Path, policy: Policy, kinds: tuple[str, ...], limit: int,
                            approve: str | None, headed: bool = False, log=print) -> list[Plan]:
     """목록 CSV의 항목만 방마다 옮긴다. 승인 토큰 하나가 모든 방의 후보를 덮고, 서버와 다른 항목은 건너뛴다."""
     targets = read_list(list_path)
     outside = sorted(set(targets) - set(policy.cleanup_allow))
     if outside:
-        raise CleanupError(f"설정의 [cleanup] allow에 없는 방이 목록에 있습니다({len(outside)}개): {', '.join(outside[:5])}")
+        raise CleanupError(outside_message(root, targets, outside, policy))
     directories = {room_id: find_room_dir(root, room_id) for room_id in sorted(targets)}
     log(f"목록의 방 {len(targets)}개, 파일 {sum(map(len, targets.values()))}개의 이 PC의 백업 파일을 확인합니다")
     plans: list[Plan] = []
