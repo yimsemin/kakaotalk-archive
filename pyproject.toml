@@ -5,7 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
     "comtypes>=1.5.0",
     "pillow>=13.0.0",
-    "playwright>=1.65.3",
+    "playwright>=1.66.0",
     "pywinauto>=0.6.9",
 ]
 
