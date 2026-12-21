@@ -437,13 +437,15 @@ class Dashboard:
 
             def do_POST(self) -> None:
                 path = self.path.split("?", 1)[0]
-                if not self._guard(True):
-                    return
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > MAX_BODY:
                     return self._json(413, {"error": "요청이 너무 큽니다"})
+                # 거절할 요청도 본문을 먼저 다 읽는다. 읽지 않은 본문을 남긴 채 연결을 닫으면 Windows가 연결을 강제로 끊어(RST) 상대가 응답을 받지 못할 수 있다
+                raw = self.rfile.read(max(length, 0))
+                if not self._guard(True):
+                    return
                 try:
-                    body = json.loads(self.rfile.read(length) or b"{}")
+                    body = json.loads(raw or b"{}")
                     if not isinstance(body, dict):
                         raise ValueError
                 except ValueError:
