@@ -160,11 +160,11 @@ uv run python -m kakaotalk_archive cleanup --list <목록.csv>                  
 
 # 시험 중: 분리 데스크톱 창 열기(Windows 전용, KakaoTalk-Archive-Desktop.cmd와 같음)
 uv run python -m kakaotalk_archive desktop
-# 시험 중: 분리 데스크톱 안에서 백업(run)을 실행하고 끝나면 분리 데스크톱도 끝냄(AI 에이전트·스크립트용, 규격은 docs/agent-interface.md). 시작할 때 검은 창에서 Enter, 분리 데스크톱 창에서 Windows 암호를 직접 입력. run 옵션은 -- 뒤에 씀
+# 시험 중: 분리 데스크톱 안에서 run을 실행하고 끝냄(run 옵션은 -- 뒤에, 자세한 내용은 docs/agent-interface.md)
 uv run python -m kakaotalk_archive desktop --run
 
-# AI 에이전트·스크립트용: 목록 수집→내보내기→첨부 받기→검증을 한 번에(규격은 docs/agent-interface.md). 시작 직후 톡클라우드 로그인이 필요하다. 연 방은 읽음 처리되고 안읽은 방은 열지 않는다
-uv run python -m kakaotalk_archive refresh --mode full   # --mode text(대화만)·files(파일만)·full(대화와 파일). 모두 지난번에 백업한 곳 이후의 새 것만 가져옴. --read-unread를 붙이면 안읽은 방도 열어서 읽음 처리됨
+# 목록 수집→내보내기→첨부 받기→검증을 한 번에(자세한 내용은 docs/agent-interface.md)
+uv run python -m kakaotalk_archive refresh --mode full   # text(대화만)·files(파일만)·full. --read-unread는 안읽은 방도 읽음 처리
 
 # 백업 폴더 보기·바꾸기
 uv run python -m kakaotalk_archive folder                        # 지금 폴더
