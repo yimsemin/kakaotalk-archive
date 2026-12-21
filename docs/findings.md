@@ -12,6 +12,7 @@
 - 항목 목록은 `chatId`로 조회하고 `fetchCount=100`, `direction=ASC`, `joined=<방의 joined>`를 쓴다. 다음 페이지는 `offset=<마지막 항목의 drawerId>`이며 `hasMore`가 false일 때까지 이어 읽는다.
 - 항목 필드: `id`, `chatId`, `hashedChatId`, `contentLogId`, `drawerId`, `authorId`, `contentType`(IMAGE·FILE 등), `mimeType`, `extension`, `size`, `createdAt`(ms), `originalFileName`(파일), `width`·`height`(이미지), `url`. `createdAt`·`size`·`count`는 문자열이다.
 - 항목의 `url`(`drawer-cdn.kakao.com`)은 로그인 세션으로 받는다(세션 없이는 401). 원본용 `urlHq`는 목록 응답에 없다. 일부 사진·동영상은 `url`이 목록의 `size`와 다른 크기의 파일을 준다(대부분 더 작음). 파일(`FILE`)에서는 보지 못했고 원인은 모른다.
+- 로그인은 Chrome 창을 닫은 뒤에도 프로필에 남을 수 있어, 창 없는 실행이 로그인 없이 되기도 한다. 남아 있는 기간은 모른다.
 - 방 이름은 고유하지 않으므로 ID로 구분한다. 이름을 바꿔도 `hashedChatId`와 주소는 그대로다(그룹·1:1 확인). 1:1은 방 목록과 방 상세 화면의 이름이 다를 수 있다.
 - 휴대폰 카카오톡에서 전체 백업을 하면 지난 날짜의 항목이 새로 올라올 수 있다. 빠른 동기화는 새 항목이 없는 페이지에서 멈추므로 그보다 깊은 항목은 `download --full`로 받는다.
 - 서비스의 요청 제한 기준은 알려져 있지 않다. 이 도구는 동시 5개에 요청 전 대기를 두고 429에서 멈춘다.
@@ -86,7 +87,7 @@ Windows 11 Home의 분리 데스크톱(Windows 자식 세션)에서 확인했다
 - 요청: `POST https://drawer-api.kakao.com/trashcan`, 본문 `{"trashContents": [{"id": "<항목 ID>", "source": "TALK", "type": "FILE"}]}`(파일·사진·동영상 모두 `FILE`, 한 번에 최대 100개). 헤더는 목록 조회와 같다. 형식은 공개 저장소 git-jiwon/talkcloud-cleaner에서 확인했다.
 - 2xx 응답 뒤 항목이 서버 목록에서 사라지고 톡클라우드 휴지통에 나타난다. 휴지통에서 복원하면 같은 항목 ID로 돌아온다.
 - 휴지통의 파일도 용량을 차지하며, 영구 삭제해야 사용 용량이 줄어든다.
-- 옮긴 첨부는 휴대폰에서 전체 백업을 바로 다시 해도 올라오지 않았다(한 번의 결과).
+- 옮긴 첨부는 휴대폰에서 전체 백업을 바로 다시 해도, 3주 넘게 지난 뒤에도 다시 올라오지 않았다. 같은 파일을 채팅에서 다시 보내면 새 항목 ID로 올라온다.
 - 후보 제안(`suggest`)은 로컬 백업 기록을 세므로 톡클라우드에서 이미 사라진 항목도 들어간다.
 
 ## 진단 스크립트

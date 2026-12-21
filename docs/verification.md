@@ -24,13 +24,13 @@ PR·병합에는 CI가 자동으로 실행되지 않는다. 릴리스 태그를 
 | 기능 | 테스트 | 실제 환경에서 확인한 것 | 상태 |
 |---|---|---|---|
 | A1 Windows 대화 내보내기 | [명령 흐름](../tests/test_cli_walk.py), [멈춤 기준](../tests/test_walk_policy.py), [화면 판별](../tests/test_ui_screen.py) | 2026-12-15, 카카오톡 26.10.0.5364: 기준 시각에서 멈춤, 안읽은 방 읽기, 저장 | 일부 확인([남은 일](roadmap.md#a1-windows-대화-내보내기)) |
-| A2 방 매칭·증분 저장 | [저장 흐름](../tests/test_pipeline.py), [방 목록](../tests/test_index.py) | 1:1·나와의 대화·그룹 방의 [첨부 파일명 대조](findings.md#방-매칭) | 일부 확인([남은 일](roadmap.md#a2-방-매칭증분-저장)) |
+| A2 방 매칭·증분 저장 | [저장 흐름](../tests/test_pipeline.py), [방 목록](../tests/test_index.py) | 1:1·나와의 대화·그룹 방의 [첨부 파일명 대조](findings.md#방-매칭), 이름이 같은 방이 첨부 파일명이나 PC ID로 나뉘어 저장됨 | 확인 |
 | A5 백업 대상 고르기 | [대상 선택](../tests/test_rooms.py), [실행 흐름](../tests/test_cli_walk.py) | 2026-12-21, 카카오톡 26.11.0.5380(배율 100%): `run`에 사람 조건을 적용해 말한 적 없는 참여자의 방까지 저장, 여러 화면 분량의 검색 결과를 끝까지 내보내기. 대시보드의 조건 편집은 가짜 백업으로 확인 | 일부 확인([남은 일](roadmap.md#a5-백업-대상-고르기)). 첨부 받기에 적용한 실제 시험은 없음 |
 | B1 톡클라우드 목록 수집 | [목록 수집](../tests/test_cloud.py) | 방 목록과 여러 페이지의 항목 목록 [조회](findings.md#톡클라우드) | 확인 |
 | B2 첨부 백업 | [다운로드](../tests/test_download.py) | 모든 방의 [전체 확인](findings.md#톡클라우드) | 확인 |
 | C1 백업 검증 | [검증](../tests/test_verify.py) | 없음(로컬 파일만 읽는다) | 확인 |
 | D1 정리 후보 제안 | [명령줄 후보](../tests/test_cleanup.py), [대시보드 후보](../tests/test_dashboard.py) | 2026-12-11: CSV를 Excel 16.0에서 열고 다시 저장해도 방 ID와 파일명 유지 | 확인 |
-| D2 휴지통 이동 | [휴지통 이동](../tests/test_cleanup.py), [대시보드 승인](../tests/test_dashboard.py) | 명령줄로 첨부·사진 [이동과 사진 복원](findings.md#톡클라우드-휴지통-이동) | 일부 확인([남은 일](roadmap.md#d2-휴지통-이동)) |
+| D2 휴지통 이동 | [휴지통 이동](../tests/test_cleanup.py), [대시보드 승인](../tests/test_dashboard.py) | 명령줄로 첨부·사진·동영상 [이동과 복원, 옮긴 첨부가 다시 올라오지 않음](findings.md#톡클라우드-휴지통-이동), 대시보드의 후보 검토 | 일부 확인([남은 일](roadmap.md#d2-휴지통-이동)) |
 | E1 로컬 대시보드 | [대시보드](../tests/test_dashboard.py) | 2026-12-15: 임시 데이터로 백업·용량 정리 화면과 좁은 화면(375px). 휴지통 이동 승인과 [보고서 열기]는 누르지 않음 | 확인 |
 | E2 진행률과 방별 현황 | [받기](../tests/test_download.py), [방별 집계](../tests/test_dashboard.py) | 2026-12-10: 임시 백업과 모의 작업의 진행률·완료 표시 | 확인 |
 | E4 분리 데스크톱 백업 | [연결 전 판정](../tests/test_desktop.py), [다른 화면의 대시보드](../tests/test_dashboard.py) | 2026-12-16: [연결·내보내기·저장·로그오프](findings.md#분리-데스크톱) | 일부 확인([남은 일](roadmap.md#e4-분리-데스크톱-백업)) |
