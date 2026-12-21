@@ -8,6 +8,7 @@ let job = null; // 최근 작업
 let dismissed = null; // 사용자가 닫은 작업(시작 시각)
 let failures = 0;
 let jobUI = null;
+let wasRunning = false;
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -134,6 +135,11 @@ const todo = (text, label, onclick) => h("div", { class: "callout callout--warn 
 function todoItems(status, data) {
   const items = status.pendingExports ? [pendingBox(status)] : [];
   if (!data.computing && !data.roomDetails.length) items.push(todo("아직 백업이 없습니다. 백업을 저장할 곳을 바꾸려면 먼저 아래 ‘백업 현황’의 [폴더 바꾸기]를 누르세요. 아래 백업을 1번부터 차례로 실행하세요. 첫 대화 내보내기는 ‘더 많은 설정’의 ‘처리할 최대 방 수’를 3~5로 두고 시험해 보세요."));
+  const search = status.search || {};
+  if (search.failed) items.push(todo(`카카오톡 검색 확인을 마치지 못했습니다(${search.failed}). 말한 적 없는 참여자의 방이 빠졌을 수 있습니다. 대화를 다시 내보내면 다시 확인합니다.`));
+  for (const room of (search.added || []).slice(0, 5)) items.push(todo(`‘${room.title}’ 방은 ${room.names.join(", ")} 님이 말한 기록은 없지만 카카오톡 검색에 나와 함께 저장했습니다.`));
+  if ((search.added || []).length > 5) items.push(todo(`검색으로 함께 저장한 방이 ${number(search.added.length - 5)}개 더 있습니다. 백업 폴더의 report.md에서 확인하세요.`));
+  if (search.skippedUnread) items.push(todo(`검색에 나온 안읽은 방 ${number(search.skippedUnread)}개는 열지 않아 확인하지 못했습니다.`));
   const last = status.lastRun;
   if (last && (last.failed || last.stopped)) items.push(todo(last.failed ? `지난 대화 내보내기에서 방 ${number(last.failed)}개를 내보내지 못했습니다.` : "지난 대화 내보내기가 중간에 멈췄습니다.", "같은 구간 다시 고르기", retryLastRange));
   const changedAt = [data.lastBackupAt, status.syncAt].filter(Boolean).sort().pop();
@@ -177,6 +183,7 @@ function folderPlan(plan) {
     try {
       render(await api("/api/folder/apply", { planId: plan.planId, action: action.id }));
       close();
+      if (action.id !== "move") loadRooms();
       if (action.id === "move") window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) { alert(e.message); }
   };
@@ -237,6 +244,137 @@ function renderLastRange(status) {
       } }) : []);
   });
 }
+
+// ---- 백업 대상 ----
+const CHAT_TYPES = { MemoChat: "나와의 대화", DirectChat: "1:1", MultiChat: "그룹" };
+let roomData = null; // /api/rooms
+let roomUI = null;
+
+function buildRoomPicker() {
+  const ui = {
+    summary: h("p", { class: "target-summary", "aria-live": "polite" }),
+    detail: h("p", { class: "muted" }),
+    error: h("p", { class: "error", role: "alert" }),
+    empty: h("p", { class: "muted", text: "아직 아는 대화방이 없습니다. 위의 ‘톡클라우드 목록 수집’을 실행하면 방을 직접 고를 수 있습니다. 사람 조건은 지금도 넣을 수 있습니다." }),
+    modes: [["all", "모든 방"], ["allow", "조건에 맞는 방만"]].map(([value, label]) => ({ value, button:
+      h("button", { type: "button", class: "btn btn--ghost btn--small", "data-rooms": "", text: label, onclick: () => changeRooms({ mode: value }) }) })),
+    names: h("datalist", { id: "room-people" }),
+    person: h("input", { type: "text", id: "room-person", list: "room-people", autocomplete: "off", maxlength: 50 }),
+    draft: [], // 함께 있어야 하는 조건으로 묶는 중인 이름
+    draftText: h("p", { class: "muted", "aria-live": "polite" }),
+    rules: h("div", { class: "presets" }),
+    search: h("input", { type: "search", id: "room-search", oninput: () => renderRoomList() }),
+    on: h("button", { type: "button", class: "btn btn--ghost btn--small", "data-rooms": "", onclick: () => bulkRooms(true) }),
+    off: h("button", { type: "button", class: "btn btn--ghost btn--small", "data-rooms": "", onclick: () => bulkRooms(false) }),
+    count: h("p", { class: "muted", "aria-live": "polite" }),
+    list: h("ul", { class: "room-list" }),
+  };
+  const showDraft = () => { ui.draftText.textContent = ui.draft.length ? `함께 있어야 하는 사람: ${ui.draft.join(" + ")} (이름을 더 넣거나 [조건 추가]를 누르세요)` : ""; };
+  const take = () => {
+    const name = ui.person.value.trim();
+    if (name && !ui.draft.includes(name)) ui.draft.push(name);
+    ui.person.value = "";
+    showDraft();
+  };
+  const addRule = async () => {
+    take();
+    if (ui.draft.length && await changeRooms({ addRule: ui.draft })) { ui.draft = []; showDraft(); }
+  };
+  ui.person.addEventListener("keydown", (e) => { if (e.key === "Enter") addRule(); });
+  ui.people = h("div", { class: "field" }, h("label", { for: "room-person", text: "이런 사람이 있는 방" }),
+    ui.rules,
+    h("div", { class: "feature-actions" }, ui.person,
+      h("button", { type: "button", class: "btn btn--ghost btn--small", "data-rooms": "", text: "함께 있을 사람 더하기", onclick: take }),
+      h("button", { type: "button", class: "btn btn--small", "data-rooms": "", text: "조건 추가", onclick: addRule }), ui.names),
+    ui.draftText,
+    h("span", { class: "help", text: "조건이 여러 개면 하나라도 맞는 방을 백업합니다. 대화를 내보낼 때 카카오톡에서 이름을 검색해, 말한 적 없는 참여자의 방도 찾습니다. 이름이 방 이름에 들어 있거나 동명이인이 있으면 그 방도 함께 저장될 수 있습니다." }));
+  ui.body = h("div", { class: "fields" },
+    h("div", { class: "presets", role: "group", "aria-label": "백업 대상 방식" }, ui.modes.map((m) => m.button)),
+    ui.people,
+    h("details", {}, h("summary", { text: "방 목록에서 직접 넣고 빼기" }),
+      h("div", { class: "field" }, h("label", { for: "room-search", text: "방 이름이나 사람 이름으로 찾기" }), ui.search,
+        h("div", { class: "presets" }, ui.on, ui.off), ui.count, ui.list)),
+    h("details", {}, h("summary", { text: "알아 둘 점" }), h("ul", { class: "muted" }, [
+      "대상이 아닌 방도 내보내는 동안 카카오톡에서는 열립니다. ‘안읽은 방도 읽어서 백업’을 켰다면 읽음 처리됩니다. 저장만 하지 않습니다.",
+      "이미 저장한 백업은 지우지 않습니다.",
+      "직접 다시 넣은 방에 새 대화가 없으면 ‘전체 다시’로 내보내야 저장됩니다.",
+    ].map((text) => h("li", { text })))));
+  ui.box = h("section", { class: "feature room-picker", "aria-labelledby": "h-target" }, h("div", { class: "feature-head" }, h("h3", { id: "h-target", text: "백업 대상" })),
+    ui.summary, ui.detail, ui.error, ui.empty, ui.body);
+  ui.empty.hidden = ui.body.hidden = true;
+  return ui;
+}
+
+function foundRooms() {
+  const words = roomUI.search.value.trim().toLowerCase();
+  return roomData.rooms.filter((r) => !words || [r.title || r.id, ...r.people].some((text) => text.toLowerCase().includes(words)));
+}
+
+function renderRoomList() {
+  const ui = roomUI, found = foundRooms(), words = ui.search.value.trim().toLowerCase();
+  const titles = new Map();
+  for (const r of roomData.rooms) titles.set(r.title, (titles.get(r.title) || 0) + 1);
+  ui.on.textContent = `${words ? "찾은" : "모든"} 방 ${number(found.length)}개 켜기`;
+  ui.off.textContent = `${words ? "찾은" : "모든"} 방 ${number(found.length)}개 끄기`;
+  ui.on.hidden = ui.off.hidden = !found.length;
+  ui.count.textContent = found.length ? "" : "찾는 방이 없습니다.";
+  const scroll = ui.list.scrollTop;
+  ui.list.replaceChildren(...found.map((r, i) => {
+    const person = words && !(r.title || "").toLowerCase().includes(words) ? r.people.find((p) => p.toLowerCase().includes(words)) : null;
+    const note = [CHAT_TYPES[r.chatType], r.lastDate ? `마지막 대화 ${r.lastDate}` : "", r.saved ? "저장한 백업 있음" : "",
+      r.removed ? "직접 뺌" : r.picked && roomData.mode === "allow" ? "직접 넣음" : r.byRules.length ? `조건: ${r.byRules.join(", ")}` : "",
+      r.bySearch.length ? `검색에 나옴: ${r.bySearch.join(", ")}` : "", person ? `대화한 사람: ${person}` : ""].filter(Boolean).join(" · ");
+    const title = !r.title ? `이름을 모르는 방 (${r.id})` : titles.get(r.title) > 1 ? `${r.title} (${r.id})` : r.title;
+    const input = h("input", { type: "checkbox", id: `room-${i}`, "data-rooms": "", checked: r.included, onchange: () => changeRooms({ ids: [r.id], include: input.checked }) });
+    return h("li", { class: "choice" }, input, h("label", { for: input.id }, title, note ? h("span", { class: "muted note", text: note }) : null));
+  }));
+  ui.list.scrollTop = scroll;
+  lockRooms();
+}
+
+function renderRooms(data) {
+  roomData = data;
+  const ui = roomUI, only = data.mode === "allow";
+  const on = data.rooms.filter((r) => r.included).length;
+  const picked = data.rooms.filter((r) => r.included && r.picked && !r.byRules.length).length;
+  const removed = data.rooms.filter((r) => r.removed).length;
+  const nothing = only && !on && !data.rules.length;
+  ui.summary.textContent = only ? (nothing ? "고른 것이 없어 아무 방도 저장하지 않습니다" : `조건에 맞는 방 ${number(on)}개`) : `모든 방${removed ? ` (${number(removed)}개 제외)` : ""}`;
+  ui.detail.textContent = only && !nothing ? `사람 조건 ${number(data.rules.length)}개 · 직접 넣은 방 ${number(picked)}개 · 직접 뺀 방 ${number(removed)}개. 개수는 지금 아는 방 기준입니다.` : only ? "" : "새로 생긴 방도 백업합니다.";
+  ui.box.classList.toggle("room-picker--warn", nothing);
+  ui.error.textContent = "";
+  ui.empty.hidden = !!data.rooms.length;
+  ui.body.hidden = false;
+  for (const m of ui.modes) m.button.setAttribute("aria-pressed", String(m.value === data.mode));
+  ui.people.hidden = !only;
+  ui.names.replaceChildren(...data.knownPeople.map((name) => h("option", { value: name })));
+  ui.rules.replaceChildren(...data.rules.map((rule) => h("button", { type: "button", class: "btn btn--ghost btn--small", "data-rooms": "",
+    text: `${rule.names.join(" + ")}${rule.names.length > 1 ? " 함께" : ""} (방 ${number(rule.rooms)}개) 빼기`, onclick: () => changeRooms({ removeRule: rule.names }) })));
+  renderRoomList();
+}
+
+function lockRooms() {
+  const running = !!job && job.state !== "done";
+  roomUI.box.querySelectorAll("[data-rooms]").forEach((el) => { el.disabled = running || roomUI.box.dataset.busy === "true"; });
+}
+
+async function loadRooms() {
+  try { renderRooms(await api("/api/rooms")); } catch (e) { roomUI.error.textContent = e.message; }
+}
+
+async function changeRooms(body) {
+  roomUI.box.dataset.busy = "true";
+  lockRooms();
+  let data = null, failed = "";
+  try { data = await api("/api/rooms", body); } catch (e) { failed = e.message; }
+  delete roomUI.box.dataset.busy;
+  if (data) renderRooms(data);
+  else if (roomData) renderRooms(roomData); // 저장하지 못한 체크는 되돌린다
+  roomUI.error.textContent = failed;
+  return !failed;
+}
+
+const bulkRooms = (include) => changeRooms({ ids: foundRooms().map((r) => r.id), include });
 
 // ---- 기능 목록 ----
 function field(feature, o) {
@@ -429,12 +567,16 @@ function renderFeatures() {
     // 단계가 있는 탭은 맨 위에 전체 순서와 마지막으로 한 때를 보인다
     const index = g.steps ? h("ol", { class: "step-index" }, ready.map((f) => h("li", {},
       h("button", { type: "button", class: "link", text: f.title, onclick: () => goStep(f.id) }), h("span", { class: "muted", id: `last-${f.id}` })))) : null;
+    if (g.id === "backup") roomUI = buildRoomPicker();
+    const rows = ready.map((f, i) => featureRow(f, g.steps ? i + 1 : 0));
+    if (g.id === "backup") rows.splice(1, 0, roomUI.box); // 목록을 수집한 다음, 내보내기 전에 대상을 정한다
     return h("div", { class: "card panel", role: "tabpanel", id: `panel-${g.id}`, "aria-labelledby": `tab-${g.id}`, hidden: true },
       index,
-      ready.map((f, i) => featureRow(f, g.steps ? i + 1 : 0)),
+      rows,
       items.filter((f) => f.status !== "ready").map((f) => featureRow(f, 0)));
   }));
   selectTab(ids.includes(location.hash.slice(1)) ? location.hash.slice(1) : ids[0]);
+  loadRooms();
 }
 
 // ---- 실행 중인 작업 ----
@@ -479,6 +621,7 @@ function progressText(p, feature) {
   switch (p.phase) {
     case "walk": return [lines, w.autoStop ? `바뀌지 않은 방이 연속 ${w.unchanged}/${w.unchangedLimit}개 — ${w.unchangedLimit}개가 되면 자동 종료` : "목록 끝까지 처리합니다."];
     case "unread": return [lines, "안읽음 탭이 빌 때까지 반복합니다. 새 대화가 오면 개수가 늘 수 있습니다."];
+    case "search": return [lines, `사람 조건을 카카오톡 검색으로 확인하는 중 (${(p.phases.search || {}).current ?? 1}/${(p.phases.search || {}).total ?? 1}번째 이름)`];
     case "save": return [lines, "방 폴더에 저장하는 중. 방이 많으면 몇 분 걸립니다."];
     default: return ["진행 중", "로그에서 상황을 볼 수 있습니다."];
   }
@@ -561,6 +704,9 @@ function render(data) {
   }
   renderJob();
   const running = job && job.state !== "done";
+  if (roomData) lockRooms();
+  if (wasRunning && !running) loadRooms(); // 작업이 끝나면 새로 알게 된 방이 있을 수 있다
+  wasRunning = !!running;
   document.querySelectorAll(".pending-save").forEach((box) => { box.hidden = !!running; }); // 작업 중에는 파일이 늘어나는 중이다
   const liveGroup = running ? (meta.features.find((f) => f.id === job.feature) || {}).group : null;
   document.querySelectorAll("button[data-run]").forEach((b) => {

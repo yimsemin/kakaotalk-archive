@@ -64,6 +64,7 @@ def save_room(root: Path, room: CloudRoom, new: Export, evidence: str, reason: s
         "messageCount": merged.message_count,
         "firstDate": span[0] if span else None,
         "lastDate": span[1] if span else None,
+        "people": sorted({m.sender for d in merged.days.values() for m in d.messages if m.sender}),
         "lastBackupAt": now_iso(),
     })
     if adopted:  # 합친 내용이 모두 들어간 것을 디스크에서 다시 읽어 확인한 뒤에만 지운다

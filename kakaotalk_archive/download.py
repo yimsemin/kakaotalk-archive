@@ -24,6 +24,7 @@ from .config import Policy
 from .jsonio import read_json, write_json
 from .matcher import BACKUP_TYPES, CloudRoom
 from .naming import attachment_name
+from .rooms import Room, catalog, participants
 from .store import load_index, room_dir, save_index
 
 VERTICALS = {"FILE": "files", "MEDIA": "media"}  # 톡클라우드 종류 → 방 폴더 안의 폴더 이름
@@ -274,11 +275,16 @@ def _stream(url: str, dest: Path, cookie: str, user_agent: str) -> Fetched:
         return Fetched(exc.code, {k.lower(): v for k, v in exc.headers.items()})
 
 
-def _select_targets(lists: dict[str, dict], rooms_filter: set[str] | None, policy: Policy, limit_rooms: int | None) -> list[tuple[str, dict]]:
+def _select_targets(lists: dict[str, dict], rooms_filter: set[str] | None, policy: Policy, limit_rooms: int | None,
+                    known: dict[str, Room] | None = None) -> list[tuple[str, dict]]:
     """받을 (종류, 방) 목록. 백업 대상 종류·지정한 방·설정에 맞는 방만 남긴다."""
+    def wanted(r: dict) -> bool:
+        info = (known or {}).get(r["hashedChatId"])
+        people = participants(info.people if info else (), r.get("title", ""), r["chatType"])
+        return policy.includes(r["hashedChatId"], people, info.aliases if info else ())
+
     targets = [(kind, r) for kind, body in lists.items() for r in body["items"]
-               if r.get("chatType") in BACKUP_TYPES and (not rooms_filter or r["hashedChatId"] in rooms_filter)
-               and policy.includes(r["hashedChatId"])]
+               if r.get("chatType") in BACKUP_TYPES and (not rooms_filter or r["hashedChatId"] in rooms_filter) and wanted(r)]
     return targets[:limit_rooms] if limit_rooms else targets
 
 
@@ -320,7 +326,7 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
     budget = Budget(max_items, int(max_gb * 1e9))
     publish(force=True)
     async with _scope(session, profile, headed, log) as (ctx, page):
-        targets = _select_targets(await fetch_chat_lists(page), rooms_filter, policy, limit_rooms)
+        targets = _select_targets(await fetch_chat_lists(page), rooms_filter, policy, limit_rooms, catalog(root))
         target_count = len(targets)
         publish(force=True)
         log(f"대상 {len(targets)}개 (방×종류), 동시 {min(workers, MAX_WORKERS)}개{' — 시험(받지 않음)' if dry_run else ''}")

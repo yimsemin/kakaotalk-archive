@@ -54,7 +54,7 @@ def _need(code: str, message: str, kind: str = "other", since: str | None = None
     return {"code": code, "message": message, "kind": kind, "since": since}
 
 
-STAGE_LABELS = {"walk": "방 목록 내보내기", "unread": "안읽은 방 읽기", "download": "첨부 받기"}
+STAGE_LABELS = {"walk": "방 목록 내보내기", "unread": "안읽은 방 읽기", "search": "카카오톡 검색 확인", "download": "첨부 받기"}
 DESKTOP_STATES = {"waiting_user": ("waiting_user", "분리 데스크톱 열기(사용자 확인)"), "opening": ("waiting_user", "분리 데스크톱 연결(Windows 암호 입력)"),
                   "running": ("running", "분리 데스크톱에서 백업"), "finished": ("finished", "분리 데스크톱 백업 끝남"), "failed": ("failed", "분리 데스크톱 백업 실패")}
 

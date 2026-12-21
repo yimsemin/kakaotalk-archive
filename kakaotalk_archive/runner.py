@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import Policy
 from .control import STOP_REASON, TIME_LIMIT_REASON, RunControl
 from .pipeline import process_inbox
+from .rooms import read_marks, write_marks
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1  # 취소, 검증에서 의심 항목, 다운로드 실패·요청 제한
@@ -64,6 +65,8 @@ class Exported:
     code: int = EXIT_OK
     range_start: object = None  # 이번 실행이 내려가려던 구간의 시작 날짜(walk_policy.KEEP이면 이전 값 유지)
     stop_before: datetime | None = None  # 이번 순회가 내려가려던 시각(None은 목록 전체)
+    search_error: str = ""  # 검색 확인을 마치지 못한 이유
+    searched: int = 0  # 검색 확인에서 내보낸 수(순회에서 내보낸 방과 겹칠 수 있다)
 
     @property
     def runs(self) -> list:
@@ -121,7 +124,8 @@ def _unread_outcome(unread) -> tuple[str, str]:
 def result_line(done: Exported) -> str:
     failures = sum(r.failures for r in done.runs)
     detail = f" ({'; '.join(f'{n} {_fail_text(r)}' for n, r in (('목록', done.walk), ('안읽음', done.unread)) if r is not None and r.failures)})" if failures else ""
-    return f"결과: 내보낸 방 {sum(len(r.exported) for r in done.runs)}개 · 실패 {failures}건{detail}"
+    searched = f" · 검색 확인에서 {done.searched}개 다시 내보냄" if done.searched else ""
+    return f"결과: 내보낸 방 {sum(len(r.exported) for r in done.runs)}개 · 실패 {failures}건{detail}{searched}"
 
 
 def final_outcome(control: RunControl, done: Exported) -> tuple[str, str]:
@@ -185,6 +189,8 @@ def _export_from_kakaotalk(opts: RunOptions, policy: Policy, control: RunControl
     stop_before = decide_stop_before(opts.full, since, covered_through(state))
     done = Exported(range_start=KEEP if opts.only_unread else range_start_of(stop_before), stop_before=stop_before)
     record_run_start(opts.archive, done.range_start)  # 이전 실행의 실패 기록은 여기서 사라진다
+    if policy.uses_people:  # 검색 확인을 마치기 전에 끊겨도 대상이 아닌 방의 내보내기를 지우지 않게 먼저 적는다
+        write_marks(inbox, read_marks(inbox) | {"verified": False, "error": "", "skippedUnread": 0})
     if not opts.only_unread:
         done.walk = _walk(opts, policy, inbox, control, stop_before)
         done.code = EXIT_STOPPED if done.walk.aborted else done.code
@@ -194,7 +200,38 @@ def _export_from_kakaotalk(opts: RunOptions, policy: Policy, control: RunControl
         else:
             done.unread = _read_unread(opts, inbox, control, done.walk)
             done.code = done.code if done.unread.emptied else EXIT_STOPPED
+    if policy.uses_people and not control.stopped and not done.interrupted:
+        _verify_by_search(opts, policy, control, done)
     return done
+
+
+def _verify_by_search(opts: RunOptions, policy: Policy, control: RunControl, done: Exported) -> None:
+    """사람 조건의 이름을 카카오톡에서 검색해 나온 방도 내보낸다(말한 적 없는 참여자를 찾는다). 결과는 _inbox의 표시에 남긴다."""
+    from .ui import search_and_export
+
+    inbox = opts.archive / "_inbox"
+    marks = read_marks(inbox)
+    found, error, skipped = marks.get("found", {}), "", 0
+    print("[검색 확인] 시작")
+    names = sorted({name for rule in policy.rules for name in rule})
+    for index, name in enumerate(names, 1):
+        control.stage("search", current=index, total=len(names))
+        result = search_and_export(inbox, name, opts.wants_unread, max_seconds=opts.seconds, control=control)
+        for path in result.exported:
+            found.setdefault(path.name, []).append(name)
+        skipped += result.skipped_unread
+        done.searched += len(result.exported)
+        print(f"  '{name}': 검색된 방 {len(result.exported)}개 내보냄" + (f" · 안읽어서 건너뜀 {result.skipped_unread}" if result.skipped_unread else "")
+              + _failed_clause(result))
+        error = result.aborted or (f"방 {result.failures}개를 내보내지 못함" if result.failures else "")
+        write_marks(inbox, marks | {"found": found, "error": error, "skippedUnread": skipped})
+        if error:
+            break
+    write_marks(inbox, marks | {"verified": not error, "found": found, "error": error, "skippedUnread": skipped})
+    print(f"[검색 확인] 끝 ({'중단 — ' + error if error else '정상 종료'})")
+    done.search_error = error
+    if error and not done.code:
+        done.code = EXIT_PROBLEM
 
 
 def _record_run_end(opts: RunOptions, control: RunControl, saved_titles: set[str], done: Exported) -> None:
@@ -277,6 +314,8 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
         if walk is not None and not walk.exported and not walk.stopped_by_rule and not done.code:
             done.code = EXIT_NOTHING_DONE
         code, outcome = done.code, final_outcome(control, done)
+        if done.search_error:
+            outcome = "aborted", f"{outcome[1]} · 카카오톡 검색 확인은 마치지 못했습니다({done.search_error})."
         if held:
             outcome = outcome[0], f"{outcome[1]} · 내보낸 파일은 아직 백업에 저장하지 않았습니다."
         print(result_line(done))

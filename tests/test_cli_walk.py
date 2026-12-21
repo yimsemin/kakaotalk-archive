@@ -285,3 +285,24 @@ def test_user_stop_still_saves_without_asking(run):
     behavior["press_stop"] = True
     assert go() == 2
     assert "pending" not in state(archive)
+
+
+def test_person_rule_adds_a_search_check_and_reports_when_it_cannot_finish(run, tmp_path):
+    go, calls, behavior, archive = run
+    (tmp_path / "none.toml").write_text('[backup]\nmode = "allow"\npeople = ["영희"]\ntogether = [["민수", "철수"]]\n', encoding="utf-8")
+    searched = []
+
+    def search_and_export(inbox, name, read_unread, log=print, max_seconds=None, control=None):
+        searched.append((name, read_unread))
+        return types.SimpleNamespace(exported=[], export_failures=[], unopened=0, failures=0, skipped_unread=0, aborted=behavior.get("search_error", ""))
+
+    sys.modules["kakaotalk_archive.ui"].search_and_export = search_and_export
+    assert go() == 0
+    assert searched == [("민수", False), ("영희", False), ("철수", False)]
+    assert not (archive / "_inbox" / "search.json").exists()
+
+    searched.clear()
+    behavior["search_error"] = "검색창을 찾지 못함"
+    assert go() == 1
+    assert len(searched) == 1  # 화면이 예상과 다르면 다음 이름은 시도하지 않는다
+    assert json.loads((archive / "state.json").read_text(encoding="utf-8"))["lastSearch"]["failed"] == "검색창을 찾지 못함"

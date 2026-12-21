@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- 대시보드 ‘백업 대상’: 모든 방 또는 조건에 맞는 방만을 정한다. 사람 조건(한 사람, 여러 사람이 함께 — 설정 `[backup] people`·`together`)과 방 목록에서 직접 넣고 빼기를 함께 쓴다. 사람 조건이 있으면 대화를 내보낸 뒤 카카오톡 채팅 검색으로 말한 적 없는 참여자의 방도 찾아 저장하고 알린다. `[backup] exclude`는 두 방식 모두에 적용된다.
 - 명령줄 `status [--json]`: 접속 없이 백업 폴더, 대화를 마지막으로 확인한 시각, 단계별 시각, 사용자가 해야 할 일을 보고한다(AI 에이전트용). 끝났다는 기록이 없거나 종료 코드가 0이 아닌 지난 `run`은 정상으로 보지 않는다. [기계가 읽는 출력과 종료 코드](docs/agent-interface.md)
 - `cleanup --list`: 허용(`[cleanup] allow`)되지 않은 방이 있으면 5개만이 아니라 모든 방을 파일 수·방 이름과 함께 보여 준다.
 - 명령줄 `desktop --run -- <run 옵션>`(시험 중): 분리 데스크톱 안에서 백업(`run`)을 실행하고 끝나면 분리 데스크톱을 끝내며 `run`의 종료 코드를 돌려준다. `status --json`에 `desktop_job`과 사용자 대기 안내(`desktop_waiting_user`·`desktop_waiting_password`)가 나온다.

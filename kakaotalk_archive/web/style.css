@@ -98,6 +98,15 @@ table.data td div + div { margin-top: var(--s1); }
 .alert { color: var(--warn-text); font-weight: 600; }
 .presets { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
 
+/* 영역: 백업할 대화방 */
+.target-summary { font-size: 20px; font-weight: 700; }
+.room-picker--warn .target-summary { color: var(--warn-text); }
+.room-picker [aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.room-picker .presets + .feature-actions { margin-top: var(--s2); }
+.room-picker input[type=search] { display: block; width: 100%; }
+.room-list { list-style: none; padding: 0; margin: var(--s2) 0 0; max-height: 360px; overflow: auto; display: grid; gap: var(--s2); align-content: start; }
+.room-list .note { display: block; }
+
 /* 영역: 탭 — 선택한 탭은 아래 면과 이어지고, 나머지는 어둡게 물러난다 */
 .tabs { display: flex; }
 .tab + .tab { margin-left: -1px; }
