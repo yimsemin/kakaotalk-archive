@@ -481,7 +481,7 @@ def _export(room, target: Path) -> tuple[bool, bool]:
     return bool(_wait(stable, 90.0, 0.5)), True  # 큰 방은 저장에 오래 걸린다
 
 
-def _recover(main) -> None:
+def _recover(main, focus=None) -> None:
     """남은 저장 대화상자·방 창을 닫고 목록에 포커스를 되돌린다(열기·저장이 실패한 뒤 키 입력이 엉뚱한 곳으로 가지 않게)."""
     for dialog in Desktop(backend="win32").windows(title=SAVE_DIALOG_TITLE):
         _post_close(dialog.handle)
@@ -494,7 +494,7 @@ def _recover(main) -> None:
         print(f"  열려 있던 방 창 {closed}개를 닫았습니다")
     time.sleep(0.6)
     main.set_focus()
-    _focus_list(main)
+    (focus or _focus_list)(main)
 
 
 def _close(room) -> None:
@@ -506,26 +506,26 @@ def _close(room) -> None:
         print("  이미 열려 있던 방 창을 닫았습니다")
 
 
-def _save_and_close(main, room, target: Path) -> bool:
+def _save_and_close(main, room, target: Path, focus=None) -> bool:
     ok, seen = _export(room, target)
     if not ok and not seen:
         ok, seen = _export(room, target)  # 저장 대화상자가 안 뜬 경우에만 한 번 더
     if not ok:
-        _recover(main)
+        _recover(main, focus)
     _close(room)
-    _focus_list(main)
+    (focus or _focus_list)(main)
     return ok
 
 
-def _export_selected(main, target: Path) -> tuple[bool, str, str]:
+def _export_selected(main, target: Path, focus=None) -> tuple[bool, str, str]:
     """선택된 행의 방을 열어 target으로 내보내고 닫는다. (저장됨, 방 제목, 열지 못했을 때의 화면 상태)를 돌려준다."""
     room = _open_row(main)
     if room is None:
         note = _open_failure_note(main)
-        _recover(main)
+        _recover(main, focus)
         return False, "", note
     title = room.window_text()
-    return _save_and_close(main, room, target), title, ""
+    return _save_and_close(main, room, target, focus), title, ""
 
 
 # --- 순회 ------------------------------------------------------------------------------------
@@ -708,6 +708,104 @@ def read_unread_and_export(inbox: Path, log=print, max_seconds: float | None = N
         finally:
             try:
                 _set_filter(main, "all")
+            except Exception:
+                pass
+        return result
+
+
+# --- 이름 검색 -------------------------------------------------------------------------------
+# 확인한 범위는 docs/verification.md(A5), 화면에서 알게 된 사실은 docs/findings.md.
+# 입력칸이나 결과 목록을 가려내지 못하면 방을 열지 않고 멈춘다.
+
+CLICK_SEARCH_OPEN = (BASE_WIDTH - 111, 55)  # 오른쪽 위 검색 아이콘(토글)
+BOX_SEARCH_RESULTS = (60, 150, 300, 300)  # 결과가 없으면 비어 있는 자리
+SEARCH_MAX_ROWS = 300
+
+
+@dataclass
+class SearchResult(ExportResult):
+    skipped_unread: int = 0
+
+
+def _search_list(main):
+    """검색 결과 목록. 보이는 목록이 하나가 아니면 어느 것인지 알 수 없으므로 멈춘다."""
+    lists = [c for c in main.descendants(class_name=LIST_CLASS) if c.is_visible()]
+    if len(lists) != 1:
+        raise UiError(f"검색 결과 목록을 가려내지 못함(보이는 목록 {len(lists)}개)")
+    return lists[0]
+
+
+def _focus_search_list(main) -> None:
+    _search_list(main).set_focus()
+
+
+def _open_search(main, name: str) -> None:
+    """검색창을 열어 name을 넣는다. 키를 치지 않고 입력칸의 값을 바꾼다(다른 창에 입력되지 않게)."""
+    _click(main, CLICK_SEARCH_OPEN)
+    edit = next((c for c in main.descendants(class_name="Edit") if c.is_visible()), None)
+    if edit is None:
+        raise UiError("검색창을 찾지 못함")
+    edit.set_edit_text(name)
+    time.sleep(1.5)
+    if edit.get_value() != name or _dark_fraction(_capture(main), BOX_SEARCH_TEXT) <= 0.03:
+        raise UiError("검색어가 검색창에 들어가지 않음")
+
+
+def search_and_export(inbox: Path, name: str, read_unread: bool, log=print, max_seconds: float | None = None,
+                      control: RunControl | None = None) -> SearchResult:
+    """채팅 목록에서 name을 검색해 나온 방을 차례로 내보낸다. 안읽은 방은 read_unread일 때만 연다."""
+    control = control or RunControl()
+    with _kakaotalk_window(inbox, log) as main:
+        _prepare_list(main, log, control.debug)
+        result = SearchResult()
+        streak, started, prefix, previous_fp = FailureStreak(), time.monotonic(), _file_prefix(), None
+        try:
+            _open_search(main, name)
+            _focus_search_list(main)
+            keyboard.send_keys("{HOME}")
+            time.sleep(0.6)
+            _park_mouse(main)
+            sel = _read_selection(main)
+            if sel.band is None and _dark_fraction(sel.img, BOX_SEARCH_RESULTS) < 0.005:
+                return result  # 결과 없음
+            for row in range(1, SEARCH_MAX_ROWS + 1):
+                if control.should_stop():
+                    result.aborted = STOP_REASON
+                    break
+                if max_seconds is not None and time.monotonic() - started >= max_seconds:
+                    result.aborted = TIME_LIMIT_REASON
+                    break
+                if sel.band is None:
+                    raise UiError(f"검색 결과 {row}번째에서 선택 표시를 찾지 못함")
+                if sel.fp == previous_fp:
+                    break  # 끝
+                previous_fp = sel.fp
+                if _is_unread(sel.img, sel.band) and not read_unread:
+                    result.skipped_unread += 1
+                else:
+                    target = inbox / f"{prefix}_search_{row:05d}_{hashlib.md5(name.encode()).hexdigest()[:6]}.txt"
+                    ok, title, note = _export_selected(main, target, _focus_search_list)
+                    _park_mouse(main)
+                    abort = streak.update(ok)
+                    if ok:
+                        result.exported.append(target)
+                    else:
+                        result.record_failure(title, note, f"'{name}' 검색 {row}번째 방", log)
+                        if abort:
+                            result.aborted = abort
+                            break
+                _focus_search_list(main)
+                keyboard.send_keys("{DOWN}")
+                time.sleep(0.4)
+                sel = _read_selection(main)
+            else:
+                result.aborted = f"검색 결과가 {SEARCH_MAX_ROWS}개를 넘음"
+        except Exception as exc:  # 화면을 잃어도 그때까지의 결과는 돌려준다
+            result.aborted = _abort_walk(main, exc, log, control.debug)
+        finally:
+            try:
+                _click(main, CLICK_SEARCH_CLOSE)
+                _go_top(main, 0)
             except Exception:
                 pass
         return result

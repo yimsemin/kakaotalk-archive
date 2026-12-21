@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import ConfigError, load_policy, save_pinned_rows
+from .config import ConfigError, load_policy, save_backup, save_pinned_rows
 from .control import STOP_KEY
 from .features import (CLEANUP_APPROVE_PATH, CLEANUP_PREVIEW_PATH, SUGGEST_PATH, FeatureError, build_argv, get_feature,
                        public_view, setting_values)
@@ -28,6 +28,7 @@ from .jobs import JobBusy, JobRunner
 from .jsonio import read_json, write_text
 from .location import KEEP, MOVE, Plan, archive_path, configured_path, pick_folder, plan_change, size_text, use_folder
 from .naming import is_local_id
+from .rooms import Room, catalog, choose, view as rooms_view
 from .store import ATTACHMENTS_FILE, load_index
 from .verify import SUMMARY_FILE
 from .walk_policy import pending_notice
@@ -55,6 +56,13 @@ def _verify_counts(path: Path) -> dict | None:
         return None
 
 
+def _names(value) -> tuple[str, ...]:
+    """화면이 보낸 사람 조건의 이름들. 올바르지 않으면 빈 묶음."""
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) and 0 < len(v.strip()) <= 50 and v.isprintable() for v in value):
+        return ()
+    return tuple(sorted({v.strip() for v in value}))
+
+
 def collect_status(archive: Path) -> dict:
     """작업별 상태(빠르게 읽는 것만). 파일이 없으면 해당 값은 None이다."""
     state = read_json(archive / "walk_state.json")
@@ -64,6 +72,7 @@ def collect_status(archive: Path) -> dict:
             "archiveExists": archive.exists(), "coveredThrough": state.get("coveredThrough"),
             "lastRun": {"rangeStart": last.get("rangeStart"), "stopped": last.get("stopped", False), "failed": len(last.get("failed", [])) + last.get("unopened", 0)} if last else None,
             "pendingExports": pending,
+            "search": read_json(archive / "state.json").get("lastSearch"),
             "snapshotAt": _mtime(archive / "cloud_snapshot.json"), "syncAt": _mtime(archive / "sync_state.json"),
             "verifiedAt": _mtime(archive / "verify.md"), "verify": _verify_counts(archive / SUMMARY_FILE)}
 
@@ -199,6 +208,7 @@ class Dashboard:
         self.opener = open_folder
         self.quit_event = threading.Event()
         self._review_lock = threading.Lock()
+        self._rooms_lock = threading.Lock()
         self._cleanup_review: tuple[str, list[str]] | None = None
         self.refresh_folder()
 
@@ -293,6 +303,49 @@ class Dashboard:
             raise FeatureError("검증 보고서가 아직 없습니다. 먼저 백업 검증을 실행하세요.")
         self.opener(target)  # 여는 곳은 서버가 정한 백업 폴더와 검증 보고서뿐이다(화면이 경로를 정하지 못한다)
 
+    def _room_selection(self):
+        self.require_folder()
+        try:
+            return load_policy(self.config), catalog(self.archive)
+        except ConfigError as exc:
+            raise FeatureError(str(exc)) from exc
+        except (OSError, ValueError, KeyError):
+            raise FeatureError("설정 또는 백업 기록을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.") from None
+
+    def rooms(self) -> dict:
+        return rooms_view(*self._room_selection())
+
+    def change_rooms(self, body: dict) -> dict:
+        """방 선택을 바꿔 설정 파일에 저장하고 새 목록을 돌려준다. 한 번에 한 가지만 바꾼다."""
+        if self.runner.running():
+            raise JobBusy("실행 중인 작업이 끝난 뒤 백업 대상을 바꿀 수 있습니다.")
+        with self._rooms_lock:
+            policy, rooms = self._room_selection()
+            mode, ids, rule, removed = (body.get(k) for k in ("mode", "ids", "addRule", "removeRule"))
+            if mode in ("all", "allow"):
+                policy.mode = mode
+            elif isinstance(ids, list) and all(isinstance(i, str) and re.fullmatch(r"[\w+=-]+", i) for i in ids) and isinstance(body.get("include"), bool):
+                listed = {r["id"] for r in rooms_view(policy, rooms)["rooms"]}
+                if not set(ids) <= listed:
+                    raise FeatureError("방 목록이 바뀌었습니다. 새로고침한 뒤 다시 고르세요.")
+                choose(policy, [rooms.get(i) or Room(i) for i in ids], body["include"])
+            elif names := _names(rule):  # 대화한 적 없는 참여자도 검색으로 찾으므로 아는 이름이 아니어도 받는다
+                if len(names) == 1:
+                    policy.people.add(names[0])
+                else:
+                    policy.together.add(names)
+            elif names := _names(removed):
+                if len(names) == 1:
+                    policy.people.discard(names[0])
+                policy.together.discard(names)
+            else:
+                raise FeatureError("목록에 있는 방이나 사람 이름을 고르세요.")
+            try:
+                save_backup(self.config, policy)
+            except ConfigError as exc:
+                raise FeatureError(str(exc)) from exc
+            return rooms_view(policy, rooms)
+
     def start_job(self, body: dict) -> None:
         feature = get_feature(str(body.get("feature", "")))
         self.require_folder()
@@ -304,6 +357,13 @@ class Dashboard:
             raise FeatureError("실행 전 안내를 읽고 확인에 체크하세요")
         if self.runner.running():
             raise JobBusy("다른 작업이 실행 중입니다. 끝나거나 멈춘 뒤에 실행하세요.")
+        if feature.id in ("backup", "download"):
+            try:
+                policy = load_policy(self.config)
+            except ConfigError as exc:
+                raise FeatureError(str(exc)) from exc
+            if policy.mode == "allow" and not policy.allow and not policy.rules:
+                raise FeatureError("‘조건에 맞는 방만’인데 사람 조건도 직접 넣은 방도 없어 아무것도 저장되지 않습니다. ‘백업 대상’에서 고르세요.")
         try:
             if (pinned := setting_values(feature, values).get("pinned_rows")) is not None:
                 save_pinned_rows(self.config, pinned)  # 화면에서 입력한 설정은 설정 파일에 저장해 다음에도 쓴다
@@ -429,9 +489,13 @@ class Dashboard:
                 elif path == "/api/ping":  # 켜져 있는 대시보드를 알아보는 용도. 토큰 없이 Host만 확인하고 상태는 담지 않는다
                     if self._guard(False):
                         self._json(200, {"ok": True, "tool": "kakaotalk-archive", "session": _windows_session()})
-                elif path in ("/api/features", "/api/state"):
+                elif path in ("/api/features", "/api/state", "/api/rooms"):
                     if self._guard(True):
-                        self._json(200, dash.features_view() if path == "/api/features" else dash.state())
+                        read = {"/api/features": dash.features_view, "/api/state": dash.state, "/api/rooms": dash.rooms}[path]
+                        try:
+                            self._json(200, read())
+                        except FeatureError as exc:
+                            self._json(400, {"error": str(exc)})
                 else:
                     self._json(404, {"error": "없는 주소입니다"})
 
@@ -465,6 +529,8 @@ class Dashboard:
                         return self._json(200, dash.choose_folder())
                     elif path == "/api/folder/apply":
                         dash.change_folder(body)
+                    elif path == "/api/rooms":
+                        return self._json(200, dash.change_rooms(body))
                     elif path == "/api/stop":
                         dash.runner.stop(force=body.get("force") is True)
                     elif path == "/api/open":

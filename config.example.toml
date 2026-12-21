@@ -4,9 +4,12 @@
 path = ""              # 백업 폴더. 비우면 프로젝트의 archive. 바꾸기는 대시보드의 [폴더 바꾸기]나 folder 명령을 권장(기존 백업을 옮겨 준다). 예: 'D:\KakaoBackup'
 
 [backup]
-mode = "all"           # "all": exclude에 없는 방을 모두 백업 / "allow": allow에 있는 방만 백업
-exclude = []           # mode = "all"일 때 건너뛸 방 ID. 예: ["abc123"]
+# 대시보드의 '백업 대상'에서 고르면 아래 값이 저장된다.
+mode = "all"           # "all": 모든 방을 백업 / "allow": allow의 방과 사람 조건(people, together)에 맞는 방만 백업
+exclude = []           # 항상 건너뛸 방 ID. 예: ["abc123"]
 allow = []             # mode = "allow"일 때 백업할 방 ID
+people = []            # mode = "allow"일 때, 이 사람이 있는 방도 백업. 여럿이면 하나만 있어도 된다. 예: ["홍길동"]
+together = []          # mode = "allow"일 때, 묶음의 사람이 모두 있는 방도 백업. 예: [["철수", "민수"]]
 
 [match]
 # 이름이 같은 방이 여럿이라 자동으로 맞추지 못한 PC 방의 대응. 보고서의 "매칭이 불확실한 방"에 PC 방 ID가 나온다.
