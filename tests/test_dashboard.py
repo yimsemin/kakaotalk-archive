@@ -200,6 +200,20 @@ def test_api_requires_the_token_and_a_local_host_name(server):
     assert call(port, "GET", "/api/nothing", token=dash.token)[0] == 404
 
 
+def test_a_rejected_post_is_answered_only_after_its_body_is_read(server):
+    """본문을 남긴 채 응답하고 닫으면 Windows가 연결을 강제로 끊어 거절 응답(403)이 상대에게 닿지 않을 수 있다."""
+    import select
+    import socket
+
+    _, port = server
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(f"POST /api/run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\n".encode())
+        assert select.select([sock], [], [], 0.3)[0] == []  # 본문이 오기 전에는 답하지 않는다
+        sock.sendall(b"{}")
+        response = sock.makefile("rb").read()
+    assert response.startswith(b"HTTP/1.0 403 ") and "새로고침하세요" in response.decode("utf-8")  # 토큰 없는 요청이 받는 안내까지 온전히 받는다
+
+
 def test_page_carries_the_token_but_scripts_do_not(server):
     dash, port = server
     assert dash.token in call(port, "GET", "/")[1]

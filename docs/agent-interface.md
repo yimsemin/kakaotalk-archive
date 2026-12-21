@@ -81,7 +81,7 @@ AI 에이전트나 스크립트가 이 프로그램의 출력(`status --json`)�
 - **중복 실행 방지**: 대시보드는 시작할 때 `logs/dashboard.lock`을 잠그고 `logs/dashboard.url`에 주소를 적는다. 이미 켜져 있으면(잠금이 잡혀 있으면) 새로 띄우지 않고 그 주소를 브라우저로 열며 종료 코드 4로 끝난다. 잠금은 운영체제가 쥐고 있어 프로세스가 비정상으로 끝나도 풀리므로, 남은 주소 파일 때문에 막히지 않는다. 다른 Windows 세션(기존 화면↔분리 데스크톱)의 대시보드는 열지 않고 안내만 한다.
 - **켜져 있는 서버 알아보기**: `GET /api/ping`은 토큰 없이 `{"ok": true, "tool": "kakaotalk-archive", "session": <Windows 세션 번호>}`를 돌려준다(상태는 담지 않음). 주소는 `logs/dashboard.url`의 첫 줄이다.
 - **언제 끝나는가**: ① 화면의 [종료] 버튼(작업이 돌고 있으면 거절) ② 검은 창에서 Ctrl+C ③ 검은 창 닫기(로그오프·시스템 종료 포함). **브라우저 탭을 닫아도 서버는 계속 켜져 있다**: 작업이 도는 중에 탭만 닫아도 백업이 끊기지 않게 하려는 것이다. 작업이 끝나도 서버는 켜져 있다.
-- **남는 프로세스**: ①②는 돌던 작업과 그 아래 프로세스(Chrome 등)를 함께 끝낸다. ③은 이번에 고쳤다: 이전에는 검은 창을 닫으면 돌던 작업이 남을 수 있었고, 이제 창 닫기·로그오프·종료 이벤트에서 작업의 프로세스 트리를 끝낸다. 분리 데스크톱은 `desktop` 창이 닫히면 로그오프해 안의 프로그램을 모두 끝낸다([E4](roadmap.md#e4-분리-데스크톱-백업), `desktop --run`은 `run`이 끝나면 끝낸다).
+- **남는 프로세스**: ①②는 돌던 작업과 그 아래 프로세스(Chrome 등)를 함께 끝낸다. ③은 창 닫기·로그오프·종료 이벤트에서 작업의 프로세스 트리를 끝낸다. 분리 데스크톱은 `desktop` 창이 닫히면 로그오프해 안의 프로그램을 모두 끝낸다([E4](roadmap.md#e4-분리-데스크톱-백업), `desktop --run`은 `run`이 끝나면 끝낸다).
 - **`refresh`**: 서버를 띄우지 않는다. `refresh`가 비정상으로 죽으면 그 아래의 `run`·검은 창은 남을 수 있다(Ctrl+C는 처리 중이던 방까지 마치고 멈추게 한다).
 
 ## 호환 정책
@@ -131,7 +131,7 @@ AI 에이전트나 스크립트가 이 프로그램의 출력(`status --json`)�
 | `steps` | 단계별 마지막 시각: `snapshot_at`, `download_at`, `verify_at`, `covered_through`. 앞의 셋은 기록 파일을 마지막으로 쓴 시각이라 상한·요청 제한으로 일찍 멈춘 실행도 갱신한다 |
 | `verify` | 마지막 검증의 `rooms`, `ok`, `suspect`, `undecidable` |
 | `desktop_job` | `desktop --run`의 진행 `state`·`updated_at`·`exit_code`·`message`. 쓴 적이 없으면 `null` |
-| `job` | 지금 또는 마지막 작업. 없으면 `null`. `id`, `kind`(`refresh`·`run`·`download`·`desktop_run` 등), `state`(`running`·`waiting_user`·`finished`·`failed`·`stopped`), `stage`, `stage_label`(사용자에게 그대로 보여 줄 문구), `active_stages`(지금 실행 중인 단계 이름 목록. 병렬이면 둘 이상, 끝나면 `run` 같은 단계가 즉시 빠진다. 단계 이름: `snapshot`·`run`·`save`·`download`·`verify`), `done`·`total`·`unit`(알 수 없으면 `null`), `started_at`, `updated_at`, `message`, `exit_code`. `refresh`의 기록을 우선하고, 없으면 가장 최근에 갱신된 `desktop --run`·`run`·`download` 기록에서 만든다. 기록이 3분 넘게 멈춘 `refresh`는 `failed` |
+| `job` | 지금 또는 마지막 작업. 없으면 `null`. `id`, `kind`(`refresh`·`run`·`download`·`desktop_run` 등), `state`(`running`·`waiting_user`·`finished`·`failed`·`stopped`), `stage`, `stage_label`(사용자에게 그대로 보여 줄 문구), `active_stages`(지금 실행 중인 단계 이름 목록. 병렬이면 둘 이상, 끝나면 `run` 같은 단계가 즉시 빠진다. 단계 이름: `snapshot`·`run`·`save`·`download`·`verify`), `done`·`total`·`unit`(알 수 없으면 `null`. `run`은 확인한 방 수 `done`만 알고 전체 방 수는 모른다), `started_at`, `updated_at`, `message`, `exit_code`. `refresh`의 기록을 우선하고, 없으면 가장 최근에 갱신된 `desktop --run`·`run`·`download` 기록에서 만든다. 기록이 3분 넘게 멈춘 `refresh`는 `failed` |
 | `log_file` | 작업 로그(UTF-8, 한 줄씩 추가, 마지막 `refresh` 기록)의 절대 경로. 없으면 `null`. 단계 진행과 결과만 담고 암호·인증 정보·메시지 본문은 담지 않는다(방 이름은 나올 수 있다) |
 | `precautions` | 사용자에게 알릴 것 `[{step, message, consent}]`. `consent`가 `true`인 것은 시작 전에 사용자의 동의를 받아야 한다. `step`: `before`(시작 전)·`start`(시작 직후)·`run`(`active_stages`에 `run`이 있는 동안만 유효) |
 | `refresh_method` | `refresh --method auto`가 이 PC에서 실제로 고를 방식(`desktop`·`direct`). `precautions`는 이 방식 기준 |
@@ -140,9 +140,7 @@ AI 에이전트나 스크립트가 이 프로그램의 출력(`status --json`)�
 | `pending_exports` | 내보냈지만 백업에 저장하지 않은 대화 수 |
 | `cleanup_allowed_rooms` | 정리를 허용한 방 수 |
 
-`needs_user`의 `code`: `cloud_login`(`refresh`가 톡클라우드 로그인을 기다림), `desktop_waiting_user`(검은 창의 Enter)·`desktop_waiting_password`(Windows 암호)는 분리 데스크톱이 기록하며 입력이 끝나면 사라진다. `archive_missing`, `no_export_yet`, `last_run_incomplete`, `run_unfinished`, `pending_exports`, `desktop_waiting_user`, `desktop_waiting_password`. `notes`의 `code`: `verify_suspect`, `walk_cut`.
-
-`schema`는 1로 두고 `last_run`의 `exit_code`·`outcome`과 코드 `run_unfinished`·`walk_cut`을 더했다(항목을 빼거나 뜻을 바꾼 것은 없다).
+`needs_user`의 `code`: `cloud_login`(`refresh`가 톡클라우드 로그인을 기다림), `desktop_waiting_user`(검은 창의 Enter)·`desktop_waiting_password`(Windows 암호)는 분리 데스크톱이 기록하며 입력이 끝나면 사라진다. `archive_missing`, `no_export_yet`, `last_run_incomplete`, `run_unfinished`, `pending_exports`. `notes`의 `code`: `verify_suspect`, `walk_cut`.
 
 예(`refresh --mode full`이 로그인을 기다리는 중):
 
@@ -154,4 +152,4 @@ AI 에이전트나 스크립트가 이 프로그램의 출력(`status --json`)�
  "refresh_method": "desktop"}
 ```
 
-(나머지 항목은 생략했다.) 항목 `job`·`log_file`·`precautions`·`refresh_method`와 `needs_user`의 `kind`·`since`는 `schema` 1에 더한 것이며 기존 항목은 바뀌지 않았다.
+(나머지 항목은 생략했다.)
