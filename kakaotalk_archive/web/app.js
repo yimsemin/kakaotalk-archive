@@ -455,7 +455,7 @@ function cleanupView(feature, data, result, error) {
     move);
 }
 
-const featureHead = (f, ...extra) => h("div", { class: "feature-head" }, h("h3", { text: f.title }), extra, f.tags.map(tag));
+const featureHead = (f) => h("div", { class: "feature-head" }, h("h3", { text: f.title }), f.tags.map(tag));
 
 // ---- 예약 실행 ----
 let scheduleUI = null;
@@ -510,9 +510,7 @@ function renderSchedule(s) {
 }
 
 function featureRow(f, step) {
-  const head = (...extra) => h("div", { class: "feature-head" }, step ? h("span", { class: "step-no", text: step }) : null, h("h3", { text: f.title }), extra, f.tags.map(tag));
-  if (f.status !== "ready") return h("article", { class: "feature feature--planned" },
-    head(h("span", { class: "tag", text: "준비 중" })), h("p", { class: "muted", text: f.summary }));
+  const head = () => h("div", { class: "feature-head" }, step ? h("span", { class: "step-no", text: step }) : null, h("h3", { text: f.title }), f.tags.map(tag));
   const preview = f.preview;
   const result = preview ? h("div", { class: "cleanup-review", "aria-live": "polite" }) : null;
   let previewRequest = 0;
@@ -615,8 +613,8 @@ function renderFeatures() {
   }))));
   $("panels").replaceChildren(...meta.groups.map((g) => {
     const items = meta.features.filter((f) => f.group === g.id);
-    const ready = items.filter((f) => f.status === "ready" && !f.schedule);
-    const scheduled = items.filter((f) => f.status === "ready" && f.schedule);
+    const ready = items.filter((f) => !f.schedule);
+    const scheduled = items.filter((f) => f.schedule);
     // 단계가 있는 탭은 맨 위에 전체 순서와 마지막으로 한 때를 보인다
     const index = g.steps ? h("ol", { class: "step-index" }, ready.map((f) => h("li", {},
       h("button", { type: "button", class: "link", text: f.title, onclick: () => goStep(f.id) }), h("span", { class: "muted", id: `last-${f.id}` })))) : null;
@@ -626,8 +624,7 @@ function renderFeatures() {
     return h("div", { class: "card panel", role: "tabpanel", id: `panel-${g.id}`, "aria-labelledby": `tab-${g.id}`, hidden: true },
       index,
       rows,
-      scheduled.map(scheduleRow),
-      items.filter((f) => f.status !== "ready").map((f) => featureRow(f, 0)));
+      scheduled.map(scheduleRow));
   }));
   selectTab(ids.includes(location.hash.slice(1)) ? location.hash.slice(1) : ids[0]);
   loadRooms();
@@ -765,9 +762,8 @@ function render(data) {
   document.querySelectorAll(".pending-save").forEach((box) => { box.hidden = !!running; }); // 작업 중에는 파일이 늘어나는 중이다
   const liveGroup = running ? (meta.features.find((f) => f.id === job.feature) || {}).group : null;
   document.querySelectorAll("button[data-run]").forEach((b) => {
-    const planned = meta.features.find((f) => f.id === b.dataset.run).status !== "ready";
-    b.disabled = planned || running || b.dataset.busy === "true";
-    b.title = running && !planned ? "다른 작업이 실행 중입니다" : "";
+    b.disabled = running || b.dataset.busy === "true";
+    b.title = running ? "다른 작업이 실행 중입니다" : "";
   });
   for (const g of meta.groups) {
     const btn = tabButtons[g.id], live = btn.querySelector(".live");

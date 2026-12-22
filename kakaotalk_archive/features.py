@@ -1,6 +1,6 @@
 """대시보드에 나오는 기능 목록. 화면은 이 목록으로 만들어지고, 서버는 이 목록에 있는 명령·옵션만 실행한다.
 
-기능을 더하려면 FEATURES에 항목 하나를 추가한다. status가 "planned"인 항목은 화면에 "준비 중"으로 보이며 실행할 수 없다.
+기능을 더하려면 FEATURES에 항목 하나를 추가한다.
 """
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 
 from .control import STOP_KEY
 
-READY, PLANNED = "ready", "planned"
 SUGGEST_PATH = "/api/suggest"
 CLEANUP_PREVIEW_PATH = "/api/cleanup/preview"
 CLEANUP_APPROVE_PATH = "/api/cleanup/approve"
@@ -74,7 +73,6 @@ class Feature:
     title: str
     summary: str
     command: str = ""  # 하위 프로세스로 실행할 CLI 명령 이름
-    status: str = READY
     tags: tuple[str, ...] = ()
     notice: tuple[str, ...] = ()  # 실행 전에 읽고 확인해야 하는 안내. 있으면 확인 체크가 있어야 실행된다
     fixed_flags: tuple[str, ...] = ()
@@ -160,7 +158,7 @@ def _number(opt: Option, raw, cast):
 
 def build_argv(feature: Feature, values: dict) -> list[str]:
     """화면에서 고른 값을 cli 하위 명령의 인자 목록으로 바꾼다. 목록에 없는 키·값은 거부한다. 설정 파일에 저장하는 값(setting)은 인자에 넣지 않는다."""
-    if feature.status != READY or not feature.command:
+    if not feature.command:
         raise FeatureError("아직 실행할 수 없는 기능입니다")
     unknown = set(values) - {o.key for o in feature.options}
     if unknown:
@@ -220,7 +218,7 @@ def public_view(defaults: dict[str, object] | None = None, offer_desktop: bool =
                 "choices": [{"value": c.value, "label": c.label} for c in o.choices]}
 
     return {"groups": [{"id": g, "title": t, "steps": s} for g, t, s in GROUPS],
-            "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
+            "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
                           "notice": [*f.notice, *([NOTICE_DESKTOP] if offer_desktop and f.needs_screen else [])], "graceful": f.graceful_stop, "screen": f.needs_screen,
                           "preview": f.preview, "review": f.review, "approve": f.approve, "schedule": f.schedule,
                           "options": [opt(o) for o in f.options]} for f in FEATURES]}
