@@ -49,7 +49,7 @@ def test_bad_requests_are_rejected(feature_id, values):
 
 def test_ready_features_have_one_execution_path_and_every_feature_has_a_tab():
     for f in features.FEATURES:
-        assert bool(f.command) + bool(f.preview) == (f.status == features.READY)
+        assert bool(f.command) + bool(f.preview) + bool(f.schedule) == (f.status == features.READY)
         assert f.group in {g[0] for g in features.GROUPS}
 
 

@@ -20,15 +20,16 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import ConfigError, load_policy, save_backup, save_pinned_rows
+from .config import TIME, ConfigError, load_policy, save_backup, save_pinned_rows, save_schedule
 from .control import STOP_KEY
-from .features import (CLEANUP_APPROVE_PATH, CLEANUP_PREVIEW_PATH, SUGGEST_PATH, FeatureError, build_argv, get_feature,
-                       public_view, setting_values)
+from .features import (CLEANUP_APPROVE_PATH, CLEANUP_PREVIEW_PATH, SCHEDULE_PATH, SUGGEST_PATH, FeatureError, build_argv,
+                       get_feature, public_view, setting_values)
 from .jobs import JobBusy, JobRunner
 from .jsonio import read_json, write_text
 from .location import KEEP, MOVE, Plan, archive_path, configured_path, pick_folder, plan_change, size_text, use_folder
 from .naming import is_local_id
 from .rooms import Room, catalog, choose, view as rooms_view
+from .schedule import IDLE_SECONDS, Scheduler
 from .store import ATTACHMENTS_FILE, load_index
 from .verify import SUMMARY_FILE
 from .walk_policy import pending_notice
@@ -37,6 +38,7 @@ WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_BODY = 64 * 1024
 LOG_DIR = Path(__file__).resolve().parent.parent / "logs"  # 실행 로그 파일(프로젝트 폴더 안, git 제외)
+SCHEDULE_TICK = 30  # 예약 실행 시각을 확인하는 간격(초)
 STATS_TTL = 60  # 집계는 방 수만큼 파일을 읽어 오래 걸리므로 이 시간(초)마다만 다시 한다
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".3gp", ".webm", ".m4v", ".mpg", ".mpeg", ".flv"}  # 미디어 중 이 확장자는 동영상, 나머지는 사진
 LOCK_FILE, URL_FILE = "dashboard.lock", "dashboard.url"  # LOG_DIR에 둔다. 켜져 있는 동안 잠금을 잡고 주소를 적는다
@@ -205,6 +207,7 @@ class Dashboard:
         self.token = secrets.token_urlsafe(24)
         self.runner = JobRunner(self.archive, LOG_DIR)
         self.stats = StatsCache(self.archive)
+        self.scheduler = Scheduler(LOG_DIR)
         self.opener = open_folder
         self.quit_event = threading.Event()
         self._review_lock = threading.Lock()
@@ -292,7 +295,43 @@ class Dashboard:
         folder = {"path": str(self.archive.resolve()), "error": self.folder_error, "changeable": self._follow_config}
         if job and job["feature"] == "folder" and job["state"] != "done":  # 옮기는 중에 파일을 열면 옮기지 못한다
             return {"status": None, "data": None, "folder": folder, "job": job}
-        return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "folder": folder, "job": job}
+        return {"status": collect_status(self.archive), "data": self.stats.get((job or {}).get("endedAt")), "folder": folder, "job": job,
+                "schedule": self.schedule_view()}
+
+    def schedule_view(self) -> dict:
+        try:
+            policy = load_policy(self.config)
+        except (OSError, ValueError) as exc:
+            return {"error": str(exc)}
+        now, at = datetime.now(), policy.schedule_time
+        last = self.scheduler.state()
+        return {"time": at, "readUnread": policy.schedule_read_unread, "idleMinutes": IDLE_SECONDS // 60,
+                "next": self.scheduler.next_run(at, now).isoformat(timespec="minutes") if at else None,
+                "waiting": self.scheduler.waiting if at else "",
+                "last": last if last.get("result") else None}
+
+    def change_schedule(self, body: dict) -> None:
+        """예약 실행을 저장하거나(time "HH:MM") 끈다(time ""). 켤 때는 화면 조작 안내를 확인해야 한다."""
+        at, read_unread = body.get("time"), body.get("readUnread")
+        if not isinstance(at, str) or (at and not TIME.fullmatch(at)) or not isinstance(read_unread, bool):
+            raise FeatureError("예약 시각을 입력하세요.")
+        if at and body.get("confirmed") is not True:
+            raise FeatureError("예약 전 안내를 읽고 확인에 체크하세요")
+        try:
+            save_schedule(self.config, at, read_unread)
+        except ConfigError as exc:
+            raise FeatureError(str(exc)) from exc
+        self.scheduler.skip_past(at, datetime.now())
+
+    def tick_schedule(self, now: datetime | None = None) -> None:
+        """예약 시각이 되었으면 내보내기를 시작한다. 설정이나 기록을 읽지 못하면 이번에는 넘어간다."""
+        try:
+            policy = load_policy(self.config)
+            values = {"read_unread": policy.schedule_read_unread}
+            self.scheduler.tick(policy.schedule_time, now or datetime.now(), self.runner.running(),
+                                lambda: self.start_job({"feature": "backup", "values": values, "confirmed": True}))
+        except (OSError, ValueError):
+            pass
 
     def open_archive(self, report: bool = False) -> None:
         self.require_folder()
@@ -531,6 +570,8 @@ class Dashboard:
                         dash.change_folder(body)
                     elif path == "/api/rooms":
                         return self._json(200, dash.change_rooms(body))
+                    elif path == SCHEDULE_PATH:
+                        dash.change_schedule(body)
                     elif path == "/api/stop":
                         dash.runner.stop(force=body.get("force") is True)
                     elif path == "/api/open":
@@ -667,6 +708,7 @@ def serve(archive: Path, config: Path, port: int = 8765, open_browser: bool = Tr
 
 def _serve(archive: Path, config: Path, port: int, open_browser: bool, url_file: Path, browse=None) -> int:
     dash = Dashboard(archive, config)
+    dash.scheduler = Scheduler(url_file.parent)
     server = _bind(dash, port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -679,8 +721,11 @@ def _serve(archive: Path, config: Path, port: int, open_browser: bool, url_file:
     if open_browser:
         (browse or webbrowser.open)(url)
     try:
+        ticked = 0.0
         while not dash.quit_event.wait(0.5):  # 시간 제한을 두어야 Windows에서 Ctrl+C가 먹는다
-            pass
+            if time.monotonic() - ticked >= SCHEDULE_TICK:
+                ticked = time.monotonic()
+                dash.tick_schedule()
         time.sleep(0.5)  # 종료 요청에 대한 응답이 화면에 도착한 뒤 끈다
         print("대시보드를 종료합니다.")
     except KeyboardInterrupt:

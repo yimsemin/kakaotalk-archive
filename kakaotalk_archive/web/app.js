@@ -457,6 +457,58 @@ function cleanupView(feature, data, result, error) {
 
 const featureHead = (f, ...extra) => h("div", { class: "feature-head" }, h("h3", { text: f.title }), extra, f.tags.map(tag));
 
+// ---- 예약 실행 ----
+let scheduleUI = null;
+
+function scheduleRow(f) {
+  const error = h("span", { class: "error", role: "alert" });
+  const time = h("input", { type: "time", id: "schedule-time" });
+  const unread = h("input", { type: "checkbox", id: "schedule-unread" });
+  const confirm = h("input", { type: "checkbox", id: "schedule-confirm" });
+  const save = async (at) => {
+    error.textContent = "";
+    try {
+      const data = await api(f.schedule, { time: at, readUnread: unread.checked, confirmed: confirm.checked });
+      scheduleUI.filled = false; // 저장한 값으로 다시 채운다
+      render(data);
+    } catch (e) { error.textContent = e.message; }
+  };
+  const on = h("button", { type: "button", class: "btn", text: "예약 저장", onclick: () => {
+    if (!time.value) error.textContent = "시각을 입력하세요.";
+    else save(time.value);
+  } });
+  const off = h("button", { type: "button", class: "btn btn--ghost", text: "예약 끄기", hidden: true, onclick: () => save("") });
+  const status = h("p", { class: "schedule-status", "aria-live": "polite" });
+  scheduleUI = { time, unread, off, status, filled: false };
+  return h("article", { class: "feature", id: `step-${f.id}` }, featureHead(f),
+    h("p", { class: "muted", text: f.summary }),
+    status,
+    h("div", { class: "fields" },
+      h("div", { class: "field" }, h("label", { for: time.id, text: "매일 시작할 시각" }), time),
+      h("div", { class: "field" }, choice(unread, "안읽은 방도 읽어서 백업", "주의"),
+        h("span", { class: "help", text: "켜면 자리를 비운 동안 안읽은 방이 읽음 처리되어 상대에게 읽음으로 보일 수 있습니다." }))),
+    callout(f.notice, "예약 전 준비와 주의"),
+    choice(confirm, "위 준비·주의사항을 읽었고 예약합니다"),
+    h("div", { class: "feature-actions" }, on, off, error));
+}
+
+const RESULTS = { started: "시작함", missed: "건너뜀", failed: "시작하지 못함" };
+function renderSchedule(s) {
+  if (!s || !scheduleUI) return;
+  const ui = scheduleUI;
+  if (s.error) { ui.status.textContent = s.error; return; }
+  if (!ui.filled) {
+    ui.filled = true;
+    ui.time.value = s.time;
+    ui.unread.checked = s.readUnread;
+  }
+  ui.off.hidden = !s.time;
+  const lines = [s.time ? `예약 켜짐: 매일 ${s.time} · 다음 ${s.next.replace("T", " ")}` : "예약이 꺼져 있습니다."];
+  if (s.waiting) lines.push(s.waiting);
+  if (s.last) lines.push(`지난 예약 ${s.last.slot.slice(0, 16).replace("T", " ")}: ${RESULTS[s.last.result]}${s.last.message ? ` — ${s.last.message}` : ""}`);
+  ui.status.textContent = lines.join("\n");
+}
+
 function featureRow(f, step) {
   const head = (...extra) => h("div", { class: "feature-head" }, step ? h("span", { class: "step-no", text: step }) : null, h("h3", { text: f.title }), extra, f.tags.map(tag));
   if (f.status !== "ready") return h("article", { class: "feature feature--planned" },
@@ -563,7 +615,8 @@ function renderFeatures() {
   }))));
   $("panels").replaceChildren(...meta.groups.map((g) => {
     const items = meta.features.filter((f) => f.group === g.id);
-    const ready = items.filter((f) => f.status === "ready");
+    const ready = items.filter((f) => f.status === "ready" && !f.schedule);
+    const scheduled = items.filter((f) => f.status === "ready" && f.schedule);
     // 단계가 있는 탭은 맨 위에 전체 순서와 마지막으로 한 때를 보인다
     const index = g.steps ? h("ol", { class: "step-index" }, ready.map((f) => h("li", {},
       h("button", { type: "button", class: "link", text: f.title, onclick: () => goStep(f.id) }), h("span", { class: "muted", id: `last-${f.id}` })))) : null;
@@ -573,6 +626,7 @@ function renderFeatures() {
     return h("div", { class: "card panel", role: "tabpanel", id: `panel-${g.id}`, "aria-labelledby": `tab-${g.id}`, hidden: true },
       index,
       rows,
+      scheduled.map(scheduleRow),
       items.filter((f) => f.status !== "ready").map((f) => featureRow(f, 0)));
   }));
   selectTab(ids.includes(location.hash.slice(1)) ? location.hash.slice(1) : ids[0]);
@@ -700,6 +754,7 @@ function render(data) {
   if (data) {
     job = data.job;
     renderFolder(data.folder);
+    renderSchedule(data.schedule);
     if (data.status) { renderStatus(data.status, data.data, data.folder); renderLastRange(data.status); }
   }
   renderJob();

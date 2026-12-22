@@ -131,6 +131,7 @@ table.data td div + div { margin-top: var(--s1); }
 .cleanup-review { display: grid; justify-items: start; gap: var(--s3); }
 .feature--planned { opacity: .6; }
 .error { color: var(--danger); }
+.schedule-status { white-space: pre-line; font-weight: 600; }
 
 /* 영역: 실행 중인 작업 */
 .job { border-left: 4px solid var(--accent); display: grid; gap: var(--s3); }

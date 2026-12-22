@@ -9,7 +9,10 @@ from pathlib import Path
 
 from .jsonio import write_text
 
-_SECTIONS = {"backup": {"mode", "exclude", "allow", "people", "together"}, "match": None, "walk": {"pinned_rows"}, "cleanup": {"allow"}, "archive": {"path"}}  # None: 키가 자유로운 표
+_SECTIONS = {"backup": {"mode", "exclude", "allow", "people", "together"}, "match": None, "walk": {"pinned_rows"}, "cleanup": {"allow"}, "archive": {"path"}, "schedule": {"time", "read_unread"}}  # None: 키가 자유로운 표
+
+
+TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
 class ConfigError(ValueError):
@@ -24,7 +27,8 @@ class Policy:
     match: 사용자가 정한 PC 방→클라우드 방 대응(키는 보고서의 PC 방 ID, 값은 클라우드 방 ID 또는 "none"=PC 전용).
     pinned_rows: 목록 맨 위에 고정(핀)한 방의 수. 최근 순서가 아니라서 순회의 멈춤 판단에서 뺀다.
     cleanup_allow: 톡클라우드 휴지통 정리(cleanup)를 허용하는 방 ID. 여기 없는 방은 정리하지 않는다.
-    archive: 백업 폴더. 비어 있으면 기본값 archive(읽는 곳은 location.py)."""
+    archive: 백업 폴더. 비어 있으면 기본값 archive(읽는 곳은 location.py).
+    schedule_time: 예약 실행 시각 "HH:MM"(비어 있으면 끔), schedule_read_unread: 예약 실행에서 안읽은 방도 여는가."""
 
     mode: str = "all"
     exclude: set[str] = field(default_factory=set)
@@ -35,6 +39,8 @@ class Policy:
     archive: str = ""
     people: set[str] = field(default_factory=set)
     together: set[tuple[str, ...]] = field(default_factory=set)  # 묶음 안의 이름은 정렬해 둔다
+    schedule_time: str = ""
+    schedule_read_unread: bool = False
 
     @property
     def rules(self) -> list[tuple[str, ...]]:
@@ -93,13 +99,19 @@ def load_policy(path: Path) -> Policy:
     archive = data.get("archive", {}).get("path", "")
     if not isinstance(archive, str):
         raise ConfigError(f"{path}: [archive] path는 폴더 경로 문자열이어야 합니다")
+    schedule = data.get("schedule", {})
+    at, read_unread = schedule.get("time", ""), schedule.get("read_unread", False)
+    if not isinstance(at, str) or (at and not TIME.fullmatch(at)):
+        raise ConfigError(f'{path}: [schedule] time은 "HH:MM"(24시간) 또는 ""이어야 합니다')
+    if not isinstance(read_unread, bool):
+        raise ConfigError(f"{path}: [schedule] read_unread는 true 또는 false여야 합니다")
     return Policy(mode, _id_list(backup, "exclude", "[backup]"), _id_list(backup, "allow", "[backup]"), dict(match), pinned, _id_list(cleanup, "allow", "[cleanup]"), archive,
-                  _id_list(backup, "people", "[backup]", "사람 이름"), _groups(backup))
+                  _id_list(backup, "people", "[backup]", "사람 이름"), _groups(backup), at, read_unread)
 
 
 _ANY_HEADER = re.compile(r"^\s*\[")
 _STRING = r""""(?:\\.|[^"\\\n])*"|'[^'\n]*'"""
-_SCALAR = rf"""(?:\d+|{_STRING})"""
+_SCALAR = rf"""(?:true|false|\d+|{_STRING})"""
 _FLAT = rf"""\[(?:[\s,]|#[^\n]*|{_STRING})*\]"""
 _ARRAY = rf"""\[(?:[\s,]|#[^\n]*|{_STRING}|{_FLAT})*\]"""  # 문자열 목록이나 그 목록의 목록(여러 줄 가능)
 
@@ -142,6 +154,10 @@ def save_pinned_rows(path: Path, value: int) -> None:
 
 def save_archive_path(path: Path, value: str) -> None:
     _save_values(path, "archive", {"path": value})
+
+
+def save_schedule(path: Path, at: str, read_unread: bool) -> None:
+    _save_values(path, "schedule", {"time": at, "read_unread": read_unread})
 
 
 def save_backup(path: Path, policy: Policy) -> None:
