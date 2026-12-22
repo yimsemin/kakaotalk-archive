@@ -34,7 +34,7 @@ AI 에이전트나 스크립트가 이 프로그램의 출력(`status --json`)�
 
 명령은 이 두 단계가 끝나고 `run`이 끝날 때까지 돌아오지 않으므로 에이전트는 백그라운드로 실행하고 `status --json`을 읽어 진행을 본다.
 
-- `desktop_job.state`: `waiting_user`(검은 창 Enter 대기) → `opening`(암호 대기) → `running` → `finished`/`failed`. 사용자 대기 중이면 `needs_user`에 `desktop_waiting_user`·`desktop_waiting_password`가 나온다(15분 안에 갱신된 기록만).
+- `desktop_job.state`: `waiting_user`(검은 창 Enter 대기) → `opening`(연결 중. 저장한 암호가 없으면 암호 대기) → `running` → `finished`/`failed`. 사용자 대기 중이면 `needs_user`에 `desktop_waiting_user`·`desktop_waiting_password`가 나온다(15분 안에 갱신된 기록만).
 - 분리 데스크톱의 카카오톡에 로그인되어 있지 않으면 종료 코드 2로 끝나고 `needs_user`에 `kakaotalk_login`이 나온다. 사용자가 `desktop`(`KakaoTalk-Archive-Desktop.cmd`)으로 열어 카카오톡에 로그인하고 자동 로그인을 켠 뒤 다시 실행한다.
 - 끝난 뒤 `last_run`(종료 코드·결과)을 읽는다. 분리 데스크톱 안의 `run`이 5분 안에 시작하지 않으면 실패(2)로 끝낸다.
 - 못 쓰는 PC: Windows 자식 세션이 꺼져 있거나, 다른 프로그램이 분리 데스크톱을 쓰는 중이면(그 분리 데스크톱에는 연결하지도 끝내지도 않는다) 2로 끝난다. 이때는 위 2번의 `run --yes`를 쓰고, 사용자에게 실행하는 동안 마우스·키보드를 쓰지 말라고 안내한다.
@@ -127,7 +127,7 @@ AI 에이전트나 스크립트가 이 프로그램의 출력(`status --json`)�
 | `archive_dir`, `archive_exists` | 백업 폴더의 절대 경로와 존재 여부 |
 | `last_success_at` | 마지막으로 목록 끝까지 순회를 마친 `run`의 시작 시각(ISO 8601, UTC). 이 시각 이전에 바뀐 방은 확인했다. 방 일부를 내보내지 못한 `run`도 이 시각을 옮기므로 `last_run.ok`와 함께 본다. 없으면 `null` |
 | `last_run` | 지난 내보내기의 `at`, `ok`, `error`(`stopped`·`rooms_failed`·`unfinished`·`exit_code`·`kakaotalk_login`), `failed_rooms`, `exit_code`·`outcome`(`ok`·`stopped`·`limit`·`aborted`, 모르면 `null`). 없으면 `null`. 끝났다는 기록이 없거나 종료 코드가 0이 아니면 `ok`는 `false` |
-| `needs_user` | 사용자가 해야 할 일. 각 항목은 `code`, `message`, `kind`(`login`·`enter`·`password`·`approve`·`other`), `since`. **`since`가 있는 항목은 지금 이 순간 사용자의 행동을 기다리는 중**이며 끝나면 사라진다(로그인·Enter·Windows 암호). `since`가 `null`인 `kind: other` 항목은 기다림이 아니라 상태에 대한 할 일이다 |
+| `needs_user` | 사용자가 해야 할 일. 각 항목은 `code`, `message`, `kind`(`login`·`enter`·`password`·`approve`·`other`), `since`. **`since`가 있는 항목은 지금 이 순간 사용자의 행동을 기다리는 중**이며 끝나면 사라진다(로그인·Enter·Windows 암호). `since`가 `null`인 항목은 기다림이 아니라 상태에 대한 할 일이다 |
 | `notes` | 알아 두면 좋은 것(조치 필요 없음). 형식은 `needs_user`와 같다 |
 | `steps` | 단계별 마지막 시각: `snapshot_at`, `download_at`, `verify_at`, `covered_through`. 앞의 셋은 기록 파일을 마지막으로 쓴 시각이라 상한·요청 제한으로 일찍 멈춘 실행도 갱신한다 |
 | `verify` | 마지막 검증의 `rooms`, `ok`, `suspect`, `undecidable` |
