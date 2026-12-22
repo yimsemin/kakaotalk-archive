@@ -2,7 +2,7 @@
 
 PC에는 자식 세션이 하나만 있으므로 이 도구가 만든 것에만 연결하고, 다른 프로그램의 것은 건드리지 않는다.
 새로 열면 그 안에서 카카오톡과 대시보드를 켜고, 창을 닫거나 연결을 끊으면 로그아웃해 안의 프로그램을 모두 끝낸다.
-암호는 Windows 컨트롤이 직접 받는다. Windows 설정은 바꾸지 않는다(자식 세션이 꺼져 있으면 안내하고 멈춘다).
+암호는 Windows 컨트롤이 직접 받거나, 사용자가 저장해 둔 것(credential)을 컨트롤에 넘긴다. Windows 설정은 바꾸지 않는다(자식 세션이 꺼져 있으면 안내하고 멈춘다).
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
+from . import credential
 from .clock import now_iso
 from .control import PROGRESS_FILE
 from .dashboard import LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
@@ -47,6 +48,9 @@ MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_SETFOREGROUND, IDYES = 0x4, 0x30, 0x
 WM_CLOSE, GWLP_WNDPROC = 0x10, -4
 # 연결이 끊긴 확장 이유: 로그오프(2, 12)나 다른 연결이 가져감(5)이면 이 창에서 끝내지 않는다
 KEEP_SESSION_REASONS = {2, 5, 12}
+# 암호가 틀렸다는 신호: 연결 끊김 코드와 로그온 오류. 저장한 암호는 바로 지워 계정 잠금을 막는다
+BAD_PASSWORD_DISCONNECTS = {0x807, 0xA07}
+BAD_PASSWORD_LOGONS = {0, -1073741715}  # 뒤의 값은 STATUS_LOGON_FAILURE(0xC000006D)
 WS_OVERLAPPEDWINDOW, WS_VISIBLE = 0x00CF0000, 0x10000000
 PM_REMOVE, QS_ALLINPUT = 0x1, 0x04FF
 
@@ -313,6 +317,22 @@ class _Events:
     def __init__(self, control, hwnd) -> None:
         self.control, self.hwnd = control, hwnd
         self.logged_in, self.disconnected, self.reason = False, False, 0
+        self.used_saved = False  # 저장한 암호로 연결했는가
+
+    def _reject_saved(self) -> None:
+        if not self.used_saved or self.logged_in:
+            return
+        self.used_saved = False
+        try:
+            credential.delete()
+            _log("저장한 암호로 로그인하지 못해 지웠습니다. 다시 실행해 [P]로 저장하거나 직접 입력하세요.")
+        except OSError as exc:
+            _log(str(exc))
+
+    def OnLogonError(self, this, error):
+        _log(f"로그온 알림 (코드 {error})")
+        if error in BAD_PASSWORD_LOGONS:
+            self._reject_saved()
 
     def OnConnected(self, this):
         _log("연결됨")
@@ -328,6 +348,8 @@ class _Events:
         except Exception:  # 설명을 못 읽어도 코드는 남긴다
             detail = ""
         self.disconnected = True
+        if reason in BAD_PASSWORD_DISCONNECTS:
+            self._reject_saved()
         _log(f"연결 끊김 (코드 {reason}, {self.reason}) {detail}".rstrip())
         # 끊긴 빈 창을 남기지 않는다. 컨트롤의 이벤트 안에서 바로 없애지 않고 닫기 요청만 보낸다.
         user32 = ctypes.WinDLL("user32")
@@ -391,6 +413,15 @@ def create_window(width: int, height: int, visible: bool = True):
     control.AdvancedSettings9.EnableCredSspSupport = True
     control.QueryInterface(rdp.IMsRdpExtendedSettings).Property["ConnectToChildSession"] = True
     return hwnd, control
+
+
+def _use_password(control, user: str, password: str) -> None:
+    """연결하기 전에 저장한 계정과 암호를 컨트롤에 넘긴다."""
+    import comtypes.client
+
+    rdp = comtypes.client.GetModule(os.path.join(os.environ["SystemRoot"], "System32", "mstscax.dll"))
+    control.UserName = user
+    control.QueryInterface(rdp.IMsTscNonScriptable).ClearTextPassword = password
 
 
 def _pump(hwnd, tick=lambda: None) -> None:
@@ -522,7 +553,7 @@ def _key(choices: str) -> str:
     """choices 가운데 하나를 누를 때까지 기다린다(Enter 없이 바로). Enter는 "enter", Ctrl+C와 Esc는 "n"."""
     import msvcrt
 
-    hangul = {"ㅠ": "b", "ㅜ": "n"}  # 한글 입력 상태에서 누른 B·N
+    hangul = {"ㅠ": "b", "ㅜ": "n", "ㅔ": "p"}  # 한글 입력 상태에서 누른 B·N·P
     while True:
         pressed = msvcrt.getwch()
         if pressed in ("\x00", "\xe0"):  # 방향키·기능키는 두 글자로 온다
@@ -533,29 +564,47 @@ def _key(choices: str) -> str:
             return key
 
 
-def _confirm_job(resume: bool, job: list[str]) -> str:
-    """에이전트가 요청한 백업의 확인. "enter"(시작) / "n"(취소)."""
+def _password_line(saved: bool) -> str:
+    if saved:
+        return "[P] 저장한 Windows 암호 지우기"
+    return "[P] Windows 암호를 저장해 다음부터 입력하지 않기(같은 계정의 다른 프로그램도 읽을 수 있습니다)"
+
+
+def _toggle_password(saved: bool) -> None:
+    try:
+        if saved:
+            credential.delete()
+            _log("저장한 암호를 지웠습니다.")
+        elif entered := credential.prompt():
+            credential.save(*entered)
+            _log("암호를 저장했습니다. 틀린 암호면 연결할 때 지웁니다.")
+    except OSError as exc:
+        _log(str(exc))
+
+
+def _confirm_job(resume: bool, job: list[str], saved: bool) -> str:
+    """에이전트가 요청한 백업의 확인. "enter"(시작) / "p"(암호 저장·지우기) / "n"(취소)."""
     print("\n분리 데스크톱을 열고 그 안에서 카카오톡을 켜 백업(run)을 실행합니다. 끝나면 분리 데스크톱도 끝납니다.\n"
           f"  run 옵션: {' '.join(job) or '(없음)'}\n"
           "  - 기존 화면의 카카오톡이 로그아웃될 수 있습니다.\n"
-          "  - 분리 데스크톱 창이 뜨면 Windows 암호를 직접 입력하세요.\n"
+          + ("  - 저장한 Windows 암호로 로그인합니다.\n" if saved else "  - 분리 데스크톱 창이 뜨면 Windows 암호를 직접 입력하세요.\n")
           + ("  - 켜 둔 분리 데스크톱이 있어 그 안에서 실행합니다.\n" if resume else "") +
-          "\n[Enter] 시작   [N] 취소", flush=True)
-    return _key("n")
+          f"\n[Enter] 시작   [N] 취소\n{_password_line(saved)}", flush=True)
+    return _key("pn")
 
 
-def _confirm_start(resume: bool) -> str:
-    """무엇이 켜지는지 알리고 고르게 한다. "enter"(열기) / "b"(Edge로 열기) / "n"(취소)."""
+def _confirm_start(resume: bool, saved: bool) -> str:
+    """무엇이 켜지는지 알리고 고르게 한다. "enter"(열기) / "b"(Edge로 열기) / "p"(암호 저장·지우기) / "n"(취소)."""
     if resume:
-        print("켜 둔 분리 데스크톱에 다시 연결합니다.\n\n[Enter] 연결   [N] 취소", flush=True)
-        return _key("n")
+        print(f"켜 둔 분리 데스크톱에 다시 연결합니다.\n\n[Enter] 연결   [N] 취소\n{_password_line(saved)}", flush=True)
+        return _key("pn")
     print("\n분리 데스크톱을 열고 그 안에서 다음을 켭니다.\n\n"
           "  1. 카카오톡 (기존 화면의 카카오톡이 로그아웃될 수 있습니다.)\n"
           "  2. KakaoTalk-Archive.cmd\n"
           "  3. 대시보드 웹페이지 (기본 브라우저)\n\n"
           "분리 데스크톱 창을 닫거나, 연결 끊기를 하여 종료할 수 있습니다.\n\n"
-          "[Enter] 바로 열기   [B] Edge 브라우저로 열기   [N] 취소", flush=True)
-    return _key("bn")
+          f"[Enter] 바로 열기   [B] Edge 브라우저로 열기   [N] 취소\n{_password_line(saved)}", flush=True)
+    return _key("bpn")
 
 
 def open_desktop(job: list[str] | None = None, archive: Path | None = None) -> int:
@@ -591,8 +640,14 @@ def _open(job: list[str] | None = None, archive: Path | None = None) -> int:
     resume = action == "resume"
     if job is not None:
         _set_window_title(JOB_TITLE)
-        write_job(archive, "waiting_user", message="검은 창에서 Enter를 누르고, 분리 데스크톱 창에서 Windows 암호를 입력해야 합니다.")
-    choice = _confirm_job(resume, job) if job is not None else _confirm_start(resume)
+        write_job(archive, "waiting_user", savedPassword=credential.load() is not None,
+                  message="검은 창에서 Enter를 눌러야 합니다. 저장한 암호가 없으면 분리 데스크톱 창에서 Windows 암호도 입력합니다.")
+    while True:
+        saved = credential.load() is not None
+        choice = _confirm_job(resume, job, saved) if job is not None else _confirm_start(resume, saved)
+        if choice != "p":
+            break
+        _toggle_password(saved)
     if choice == "n":
         _log("열지 않았습니다.")
         if job is not None:
@@ -618,9 +673,14 @@ def _open(job: list[str] | None = None, archive: Path | None = None) -> int:
         connection = comtypes.client.GetEvents(control, events)
         session = _Session(events, control, child if resume else NO_SESSION, choice == "b", job, archive)
         callbacks = _confirm_close(hwnd, session.may_close), _on_console_close(session)
+        stored = credential.load()
+        if stored:
+            events.used_saved = True
+            _use_password(control, *stored)
         if job is not None:
-            write_job(archive, "opening", message="분리 데스크톱 창에서 Windows 암호를 입력하면 이어서 진행합니다.")
-        _log("분리 데스크톱에 연결합니다. Windows 암호를 물으면 직접 입력하세요.")
+            write_job(archive, "opening", savedPassword=bool(stored),
+                      message="저장한 암호로 연결합니다." if stored else "분리 데스크톱 창에서 Windows 암호를 입력하면 이어서 진행합니다.")
+        _log("분리 데스크톱에 연결합니다. " + ("저장한 암호로 로그인합니다." if stored else "Windows 암호를 물으면 직접 입력하세요."))
         control.Connect()
         _pump(hwnd, session.tick)
         session.finish()

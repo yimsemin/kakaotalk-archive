@@ -55,7 +55,7 @@ def _need(code: str, message: str, kind: str = "other", since: str | None = None
 
 
 STAGE_LABELS = {"walk": "방 목록 내보내기", "unread": "안읽은 방 읽기", "search": "카카오톡 검색 확인", "download": "첨부 받기"}
-DESKTOP_STATES = {"waiting_user": ("waiting_user", "분리 데스크톱 열기(사용자 확인)"), "opening": ("waiting_user", "분리 데스크톱 연결(Windows 암호 입력)"),
+DESKTOP_STATES = {"waiting_user": ("waiting_user", "분리 데스크톱 열기(사용자 확인)"), "opening": ("waiting_user", "분리 데스크톱 연결"),
                   "running": ("running", "분리 데스크톱에서 백업"), "finished": ("finished", "분리 데스크톱 백업 끝남"), "failed": ("failed", "분리 데스크톱 백업 실패")}
 
 
@@ -87,6 +87,8 @@ def build_job(archive: Path) -> tuple[dict | None, list[dict]]:
     if desktop.get("state") in DESKTOP_STATES:
         state, label = DESKTOP_STATES[desktop["state"]]
         code = desktop.get("exitCode")
+        if desktop["state"] == "opening" and desktop.get("savedPassword"):
+            state = "running"  # 저장한 암호로 연결하는 중이라 사용자를 기다리지 않는다
         if state == "finished" and code not in (None, 0, 1):
             state = "failed"
         candidates.append((desktop.get("updatedAt"), _public_job({"id": None, "kind": "desktop_run", "state": state, "stage": desktop["state"], "stage_label": label,
@@ -141,8 +143,8 @@ def collect_agent_status(archive: Path, config: Path) -> dict:
         updated = _parse(job.get("updatedAt"))
         fresh = updated is not None and (datetime.now().astimezone() - updated).total_seconds() < JOB_FRESH
         if job["state"] == "waiting_user" and fresh:
-            need.append(_need("desktop_waiting_user", "분리 데스크톱을 열려면 검은 창에서 Enter를 누르세요. 이어서 분리 데스크톱 창이 뜨면 Windows 암호를 입력합니다.", "enter", job.get("updatedAt")))
-        elif job["state"] == "opening" and fresh:
+            need.append(_need("desktop_waiting_user", "분리 데스크톱을 열려면 검은 창에서 Enter를 누르세요." + ("" if job.get("savedPassword") else " 이어서 분리 데스크톱 창이 뜨면 Windows 암호를 입력합니다."), "enter", job.get("updatedAt")))
+        elif job["state"] == "opening" and fresh and not job.get("savedPassword"):
             need.append(_need("desktop_waiting_password", "분리 데스크톱 창에서 Windows 암호를 입력하세요.", "password", job.get("updatedAt")))
     progress = read_json(archive / PROGRESS_FILE)
     progress = progress if progress.get("command") == "run" else {}  # 진행 기록은 download 등도 덮어쓴다. run의 것만 쓴다

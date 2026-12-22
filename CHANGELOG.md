@@ -12,4 +12,4 @@
 - 톡클라우드 정리: 후보 제안(`suggest`)과, 검증한 파일을 승인받아 휴지통으로 옮기기(`cleanup`).
 - 백업 폴더 지정·이동(`folder`).
 - 에이전트·스크립트용 상태 조회(`status --json`)와 한 번에 갱신(`refresh`). [규격](docs/agent-interface.md)
-- 분리 데스크톱에서 백업(Windows 전용, 시험 중): `KakaoTalk-Archive-Desktop.cmd`, `desktop --run`.
+- 분리 데스크톱에서 백업(Windows 전용, 시험 중): `KakaoTalk-Archive-Desktop.cmd`, `desktop --run`. Windows 암호는 원하면 저장해 다시 입력하지 않는다.

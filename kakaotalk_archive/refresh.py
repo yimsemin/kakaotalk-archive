@@ -36,7 +36,7 @@ def precautions(method: str, mode: str = "full", read_unread: bool = False) -> l
     if method == "desktop":
         items += [
             {"step": "start", "consent": True, "message": "이 화면의 카카오톡이 로그아웃됩니다."},
-            {"step": "start", "consent": False, "message": "검은 창에서 Enter를 누르고, 분리 데스크톱 창에서 Windows 암호를 입력하세요."},
+            {"step": "start", "consent": False, "message": "검은 창에서 Enter를 누르고, Windows 암호를 물으면 입력하세요."},
             {"step": "run", "consent": False, "message": "분리 데스크톱 창을 닫거나 최소화하지 마세요."},
         ]
     else:
