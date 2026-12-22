@@ -14,6 +14,7 @@ from .clock import now_iso
 from .jsonio import write_json
 
 STOP_KEY = "F9"
+LOGIN_CODE = "kakaotalk_login"  # 진행 기록 outcome.code: 카카오톡 메인 창이 없어(로그인 필요) 내보내지 못했다
 _STOP_VK = 0x78  # F9. 순회가 보내는 키(방향키·Home·Ctrl+S 등)와 겹치지 않는다
 STOP_REASON = "사용자가 멈춤"
 TIME_LIMIT_REASON = "시간 제한에 도달"
@@ -81,13 +82,13 @@ class RunControl:
             self.update(stopped=True)
         return self.stopped
 
-    def finish(self, exit_code: int, outcome: tuple[str, str] | None = None) -> None:
+    def finish(self, exit_code: int, outcome: tuple[str, str] | None = None, error_code: str = "") -> None:
         """outcome: (종류 ok/stopped/limit/aborted, 사용자에게 보일 결과 문장)."""
         if self.archive is None:
             return
         self._done.set()
         (self.archive / STOP_FILE).unlink(missing_ok=True)
-        self.update(state="finished", exitCode=exit_code, **({"outcome": {"kind": outcome[0], "text": outcome[1]}} if outcome else {}))
+        self.update(state="finished", exitCode=exit_code, **({"outcome": {"kind": outcome[0], "text": outcome[1], **({"code": error_code} if error_code else {})}} if outcome else {}))
 
 
 def request_stop(archive: Path) -> None:

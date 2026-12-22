@@ -49,6 +49,10 @@ class UiError(RuntimeError):
     """UI가 예상과 달라 안전하게 이어갈 수 없을 때."""
 
 
+class LoginRequired(UiError):
+    """카카오톡 메인 창이 없다(로그인되어 있지 않거나 창을 닫았다)."""
+
+
 @dataclass
 class ExportResult:
     """방을 열어 내보낸 결과의 공통 부분."""
@@ -227,7 +231,7 @@ def _fit_window(main, log):
 def _main_window():
     wins = [w for w in Desktop(backend="uia").windows(class_name=ROOM_CLASS) if w.is_visible() and w.window_text() == "카카오톡"]
     if not wins:
-        raise UiError("카카오톡 메인 창을 찾지 못함 (로그인·창 표시 상태를 확인)")
+        raise LoginRequired("카카오톡 메인 창을 찾지 못함 (로그인·창 표시 상태를 확인)")
     return wins[0]
 
 

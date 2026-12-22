@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import credential
 from .clock import now_iso
-from .control import PROGRESS_FILE
+from .control import LOGIN_CODE, PROGRESS_FILE
 from .dashboard import LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
 from .jsonio import read_json, write_json
 from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED
@@ -43,6 +43,10 @@ INSIDE_KAKAOTALK_WAIT = 90  # 안에서 카카오톡 프로세스가 뜨기를 �
 INSIDE_KAKAOTALK_GRACE = 20  # 프로세스가 뜬 뒤 로그인·목록이 준비되기를 기다리는 시간(초)
 READY_WAIT = 5  # 로그인한 뒤 안의 바탕 화면이 준비되기를 기다리는 시간(초)
 
+# 자식 세션을 켜는 명령(관리자 PowerShell에 붙여 넣는다). 끌 때는 $true를 $false로 바꾼다. 이 도구는 실행하지 않고 보여 주기만 한다
+ENABLE_COMMAND = ("Add-Type -Namespace Native -Name Wts -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSEnableChildSessions(bool enable);'; "
+                  "[Native.Wts]::WTSEnableChildSessions($true)")
+
 SM_CXSCREEN, SM_CYSCREEN = 0, 1
 MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_SETFOREGROUND, IDYES = 0x4, 0x30, 0x100, 0x10000, 6
 WM_CLOSE, GWLP_WNDPROC = 0x10, -4
@@ -61,7 +65,8 @@ def preflight(enabled: bool, child_id: int, remote: bool, mine: bool) -> tuple[s
         return "stop", "원격 세션(분리 데스크톱 포함) 안에서는 분리 데스크톱을 열 수 없습니다."
     if not enabled:
         return "stop", ("이 PC에서 Windows 자식 세션이 꺼져 있어 분리 데스크톱을 열 수 없습니다. "
-                        "켜려면 관리자 권한이 필요하며, 이 도구는 Windows 설정을 바꾸지 않습니다.")
+                        "이 도구는 Windows 설정을 바꾸지 않습니다. 켜려면 [시작]에서 PowerShell을 찾아 '관리자 권한으로 실행'한 뒤 "
+                        "아래 한 줄을 붙여 넣고, True가 나오면 이 도구를 다시 실행하세요.\n\n" + ENABLE_COMMAND)
     if child_id == NO_SESSION:
         return "new", ""
     if mine:
@@ -488,7 +493,12 @@ class _Session:
     def _watch_job(self) -> None:
         state, code = job_result(read_json(self.archive / PROGRESS_FILE), self.job_since)
         if state == "finished":
-            self._end_job(code, f"안에서 돌린 백업(run)이 끝났습니다(종료 코드 {code}).")
+            outcome = read_json(self.archive / PROGRESS_FILE).get("outcome") or {}
+            text = f"안에서 돌린 백업(run)이 끝났습니다(종료 코드 {code})."
+            if outcome.get("code") == LOGIN_CODE:
+                text += (" 분리 데스크톱의 카카오톡에 로그인되어 있지 않아 백업하지 못했습니다. KakaoTalk-Archive-Desktop.cmd로 분리 데스크톱을 열어 "
+                         "카카오톡에 로그인하고 자동 로그인을 켠 뒤 다시 실행하세요.")
+            self._end_job(code, text)
         elif state == "none" and time.time() - (self.job_started_at or time.time()) > JOB_START_WAIT:
             self._end_job(EXIT_STOPPED, f"안에서 run이 {JOB_START_WAIT}초 안에 시작하지 않았습니다(카카오톡 로그인·uv 설치를 분리 데스크톱 안에서 확인하세요).")
 
