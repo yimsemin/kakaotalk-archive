@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Policy
-from .control import STOP_REASON, TIME_LIMIT_REASON, RunControl
+from .control import LOGIN_CODE, STOP_REASON, TIME_LIMIT_REASON, RunControl
 from .pipeline import process_inbox
 from .rooms import read_marks, write_marks
 
@@ -284,13 +284,14 @@ def _save_now() -> bool:
 
 def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
     """순회·저장·기록을 마치고 종료 코드를 돌려준다. echo_settings: 확인 질문에서 설정을 보여 주지 않았으면 여기서 보인다."""
-    from .ui import UiError  # Windows 전용 의존성은 순회할 때만 불러온다
+    from .ui import LoginRequired, UiError  # Windows 전용 의존성은 순회할 때만 불러온다
 
     started = datetime.now()
     print(f"시작 ({started:%Y-%m-%d})")
     if echo_settings:
         print(opts.settings_line())
     control, code, outcome = RunControl(opts.archive, "run", debug=opts.debug), EXIT_STOPPED, ("aborted", "중단")
+    error_code = ""
     try:
         done = _export_from_kakaotalk(opts, policy, control)
         saved: set[str] = set()
@@ -323,7 +324,8 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
     except UiError as exc:
         print(f"중단: {exc}", file=sys.stderr)
         code, outcome = EXIT_STOPPED, ("aborted", f"중단: {exc}")
+        error_code = LOGIN_CODE if isinstance(exc, LoginRequired) else ""
         return code
     finally:
         print(f"종료 (소요 {duration_text((datetime.now() - started).total_seconds())}, {outcome[1]})")
-        control.finish(code, outcome)
+        control.finish(code, outcome, error_code)

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import load_policy
-from .control import PROGRESS_FILE
+from .control import LOGIN_CODE, PROGRESS_FILE
 from .joblog import JOB_FILE, LOG_FILE
 from .jsonio import read_json
 from .verify import SUMMARY_FILE
@@ -158,7 +158,10 @@ def collect_agent_status(archive: Path, config: Path) -> dict:
         error = "stopped" if stopped else "rooms_failed" if failed else "unfinished" if unfinished else "exit_code" if not ok else None
         status["last_run"] = {"at": _utc(_parse(last.get("startedAt"))), "ok": ok, "error": error, "failed_rooms": failed,
                               "exit_code": exit_code, "outcome": outcome}
-        if unfinished:
+        if progress.get("state") == "finished" and (progress.get("outcome") or {}).get("code") == LOGIN_CODE:
+            status["last_run"]["error"] = LOGIN_CODE
+            need.append(_need(LOGIN_CODE, "카카오톡에 로그인되어 있지 않아 지난 내보내기를 하지 못했습니다. 내보낸 화면(분리 데스크톱에서 실행했으면 분리 데스크톱)의 카카오톡에 로그인하고 다시 실행하세요.", "login"))
+        elif unfinished:
             need.append(_need("run_unfinished", "지난 run이 끝났다는 기록이 없습니다. 아직 실행 중이거나 중간에 끊겼습니다. 실행 중이 아니면 같은 구간을 다시 내보내세요."))
         elif not ok:
             what = ("중간에 멈췄습니다" if stopped else "") + (" " if stopped and failed else "") + (f"방 {failed}곳을 내보내지 못했습니다" if failed else "")

@@ -1,6 +1,6 @@
 """대시보드에 나오는 기능 목록. 화면은 이 목록으로 만들어지고, 서버는 이 목록에 있는 명령·옵션만 실행한다.
 
-기능을 더하려면 FEATURES에 항목 하나를 추가한다. status가 "planned"인 항목은 화면에 "준비 중"으로 보이며 실행할 수 없다.
+기능을 더하려면 FEATURES에 항목 하나를 추가한다.
 """
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from dataclasses import dataclass, field
 
 from .control import STOP_KEY
 
-READY, PLANNED = "ready", "planned"
 SUGGEST_PATH = "/api/suggest"
 CLEANUP_PREVIEW_PATH = "/api/cleanup/preview"
 CLEANUP_APPROVE_PATH = "/api/cleanup/approve"
+SCHEDULE_PATH = "/api/schedule"
 # 화면의 탭. (id, 탭 이름, 안의 기능이 차례대로 하는 단계인가)
 GROUPS = (
     ("backup", "백업", True),
@@ -28,6 +28,13 @@ NOTICE_SCREEN = (
     "내보내는 동안 이 화면의 마우스·키보드를 건드리지 말고 절전을 꺼 두세요.",
     "진행되는 동안 휴대폰이나 다른 기기에서 대화를 읽거나 보내지 마세요. 목록 순서와 안읽음 상태가 바뀌어 방을 놓칠 수 있습니다.",
     f"멈추려면 {STOP_KEY} 키(또는 [멈추기])를 누르세요. 처리 중이던 방까지 저장하고 멈춥니다.",
+)
+NOTICE_SCHEDULE = (
+    "이 대시보드(검은 창)가 켜져 있는 동안만 동작합니다.",
+    "그 시각에 카카오톡 PC가 로그인된 채 ‘채팅 > 전체’ 화면이고, 대화방 창이 모두 닫혀 있어야 합니다.",
+    "Windows가 잠기거나 절전으로 들어가면 실행하지 못합니다. 그 시간에는 화면 잠금과 절전을 꺼 두세요.",
+    "예약한 시각부터 2시간 안에 키보드·마우스를 10분 동안 쓰지 않으면 시작하고, 그렇지 않으면 그날은 건너뜁니다.",
+    f"시작한 뒤에는 화면을 조작합니다. 멈추려면 {STOP_KEY} 키(또는 [멈추기])를 누르세요.",
 )
 NOTICE_DESKTOP = "내보내는 동안 PC를 계속 쓰려면 분리 데스크톱(시험 중)을 쓰세요: KakaoTalk-Archive-Desktop.cmd"
 
@@ -66,7 +73,6 @@ class Feature:
     title: str
     summary: str
     command: str = ""  # 하위 프로세스로 실행할 CLI 명령 이름
-    status: str = READY
     tags: tuple[str, ...] = ()
     notice: tuple[str, ...] = ()  # 실행 전에 읽고 확인해야 하는 안내. 있으면 확인 체크가 있어야 실행된다
     fixed_flags: tuple[str, ...] = ()
@@ -77,6 +83,7 @@ class Feature:
     preview: str = ""  # 작업을 시작하지 않고 화면에서 바로 결과를 받을 주소
     review: str = ""  # 방 하나를 골랐을 때 옮길 파일을 검증해 보여 줄 주소
     approve: str = ""  # 후보를 검토한 뒤 승인할 주소
+    schedule: str = ""  # 예약 실행을 저장할 주소(바로 실행하지 않는다)
 
 
 LOGIN_HINT = "Chrome 창이 열리면 톡클라우드에 로그인하세요."
@@ -112,7 +119,8 @@ FEATURES: tuple[Feature, ...] = (
                 Option("max_gb", "이번에 받을 최대 용량(GB)", "float", "--max-gb", "비워 두면 제한 없음", minimum=0.1, maximum=100_000))),
     Feature("verify", "backup", "백업 검증", "빠지거나 어긋난 항목을 찾아 백업 폴더의 verify.md에 적습니다. 대화 내보내기·첨부 받기가 끝나면 자동으로 실행됩니다.", "verify", options=(
         Option("hash", "받은 파일 해시까지 다시 계산", "flag", "--hash", "자동 검증보다 꼼꼼하지만 오래 걸립니다.", primary=True),)),
-    Feature("schedule", "backup", "예약 실행", "정해진 시간에 자동으로 내보냅니다.", status=PLANNED),
+    Feature("schedule", "backup", "예약 실행", "매일 정한 시각에 PC를 쓰지 않으면 대화 내보내기(지난번 이후 바뀐 방)를 자동으로 시작합니다.",
+            tags=(TAG_SCREEN,), notice=NOTICE_SCHEDULE, schedule=SCHEDULE_PATH),
     Feature("cleanup", "cleanup", "톡클라우드 휴지통 정리",
             "이 PC의 백업에서 조건에 맞는 첨부를 찾습니다. 찾은 목록은 CSV로 저장하거나, 방 하나를 골라 톡클라우드 휴지통으로 옮깁니다.",
             preview=SUGGEST_PATH, review=CLEANUP_PREVIEW_PATH, approve=CLEANUP_APPROVE_PATH, options=(
@@ -150,7 +158,7 @@ def _number(opt: Option, raw, cast):
 
 def build_argv(feature: Feature, values: dict) -> list[str]:
     """화면에서 고른 값을 cli 하위 명령의 인자 목록으로 바꾼다. 목록에 없는 키·값은 거부한다. 설정 파일에 저장하는 값(setting)은 인자에 넣지 않는다."""
-    if feature.status != READY or not feature.command:
+    if not feature.command:
         raise FeatureError("아직 실행할 수 없는 기능입니다")
     unknown = set(values) - {o.key for o in feature.options}
     if unknown:
@@ -210,7 +218,7 @@ def public_view(defaults: dict[str, object] | None = None, offer_desktop: bool =
                 "choices": [{"value": c.value, "label": c.label} for c in o.choices]}
 
     return {"groups": [{"id": g, "title": t, "steps": s} for g, t, s in GROUPS],
-            "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "status": f.status, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
+            "features": [{"id": f.id, "group": f.group, "title": f.title, "summary": f.summary, "tags": [{"text": t, "warn": t in WARN_TAGS} for t in f.tags],
                           "notice": [*f.notice, *([NOTICE_DESKTOP] if offer_desktop and f.needs_screen else [])], "graceful": f.graceful_stop, "screen": f.needs_screen,
-                          "preview": f.preview, "review": f.review, "approve": f.approve,
+                          "preview": f.preview, "review": f.review, "approve": f.approve, "schedule": f.schedule,
                           "options": [opt(o) for o in f.options]} for f in FEATURES]}

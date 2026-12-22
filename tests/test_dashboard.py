@@ -40,16 +40,16 @@ def test_argv_comes_only_from_the_catalog():
     ("backup", {"scope": "x"}),
     ("backup", {"unknown": "1"}),  # 목록에 없는 설정
     ("verify", {"hash": "yes"}),
-    ("cleanup", {}),  # 준비 중인 기능
+    ("cleanup", {}),  # 명령으로 바로 실행하지 않는 기능
 ])
 def test_bad_requests_are_rejected(feature_id, values):
     with pytest.raises(FeatureError):
         argv(feature_id, **values)
 
 
-def test_ready_features_have_one_execution_path_and_every_feature_has_a_tab():
+def test_every_feature_has_one_execution_path_and_a_tab():
     for f in features.FEATURES:
-        assert bool(f.command) + bool(f.preview) == (f.status == features.READY)
+        assert bool(f.command) + bool(f.preview) + bool(f.schedule) == 1
         assert f.group in {g[0] for g in features.GROUPS}
 
 

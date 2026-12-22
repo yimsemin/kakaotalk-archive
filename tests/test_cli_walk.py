@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from kakaotalk_archive.agent_status import collect_agent_status
 from kakaotalk_archive import cli
 from kakaotalk_archive.control import request_stop
 
@@ -51,8 +52,13 @@ def run(tmp_path, monkeypatch):
     class UiError(RuntimeError):
         pass
 
+    class LoginRequired(UiError):
+        pass
+
     def walk_and_export(inbox, limit=None, log=print, max_seconds=None, stop_rule=None, control=None):
         calls["walk"].append(stop_rule)
+        if behavior.get("logged_out"):
+            raise LoginRequired("카카오톡 메인 창을 찾지 못함")
         if behavior.get("press_stop"):  # 사용자가 순회 도중 멈춤을 요청한 상황
             request_stop(control.archive)
             assert control.should_stop()
@@ -63,6 +69,7 @@ def run(tmp_path, monkeypatch):
         return behavior["unread"]
 
     fake.UiError, fake.walk_and_export, fake.read_unread_and_export = UiError, walk_and_export, read_unread_and_export
+    fake.LoginRequired = LoginRequired
     fake.kakaotalk_version = lambda: "26.10.0.5364"
     monkeypatch.setitem(sys.modules, "kakaotalk_archive.ui", fake)
     snap = tmp_path / "snap.json"
@@ -252,6 +259,16 @@ def test_outcome_kinds_for_stop_limit_and_abort(run):
     behavior["walk"] = FakeWalk()
     assert go("--read-unread") == 2
     assert progress(archive)["outcome"] == {"kind": "aborted", "text": "일부 미완료 — 시간 제한에 도달"}
+
+
+def test_a_missing_kakaotalk_window_is_reported_as_login_needed(run, tmp_path):
+    go, calls, behavior, archive = run
+    behavior["logged_out"] = True
+    assert go() == 2
+    assert progress(archive)["outcome"]["code"] == "kakaotalk_login"
+    status = collect_agent_status(archive, tmp_path / "none.toml")
+    assert status["last_run"]["error"] == "kakaotalk_login"
+    assert [(n["code"], n["kind"]) for n in status["needs_user"]] == [("kakaotalk_login", "login")]
 
 
 def test_a_walk_that_exported_nothing_exits_with_3(run):

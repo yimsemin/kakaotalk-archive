@@ -31,10 +31,11 @@ PR·병합에는 CI가 자동으로 실행되지 않는다. 릴리스 태그를 
 | C1 백업 검증 | [검증](../tests/test_verify.py) | 없음(로컬 파일만 읽는다) | 확인 |
 | D1 정리 후보 제안 | [명령줄 후보](../tests/test_cleanup.py), [대시보드 후보](../tests/test_dashboard.py) | 2026-12-11: CSV를 Excel 16.0에서 열고 다시 저장해도 방 ID와 파일명 유지 | 확인 |
 | D2 휴지통 이동 | [휴지통 이동](../tests/test_cleanup.py), [대시보드 승인](../tests/test_dashboard.py) | 명령줄로 첨부·사진·동영상 [이동과 복원, 옮긴 첨부가 다시 올라오지 않음](findings.md#톡클라우드-휴지통-이동), 대시보드의 후보 검토 | 일부 확인([남은 일](roadmap.md#d2-휴지통-이동)) |
-| E1 로컬 대시보드 | [대시보드](../tests/test_dashboard.py) | 2026-12-15: 임시 데이터로 백업·용량 정리 화면과 좁은 화면(375px). 휴지통 이동 승인과 [보고서 열기]는 누르지 않음 | 확인 |
+| E1 로컬 대시보드 | [대시보드](../tests/test_dashboard.py) | 2026-12-15: 임시 데이터로 백업·용량 정리 화면과 좁은 화면(375px). 휴지통 이동 승인과 [보고서 열기]는 누르지 않음 | 일부 확인([남은 일](roadmap.md#e1-로컬-대시보드)) |
 | E2 진행률과 방별 현황 | [받기](../tests/test_download.py), [방별 집계](../tests/test_dashboard.py) | 2026-12-10: 임시 백업과 모의 작업의 진행률·완료 표시 | 확인 |
+| E3 예약 실행 | [시작·대기·건너뜀](../tests/test_schedule.py) | 2026-12-22: 임시 데이터로 예약 저장 화면. 예약한 시각의 실제 내보내기는 실행하지 않음 | 일부 확인([남은 일](roadmap.md#e3-예약-실행)) |
 | E4 분리 데스크톱 백업 | [연결 전 판정](../tests/test_desktop.py), [다른 화면의 대시보드](../tests/test_dashboard.py), [암호 저장](../tests/test_credential.py) | 2026-12-16: [연결·내보내기·저장·로그오프](findings.md#분리-데스크톱) | 일부 확인([남은 일](roadmap.md#e4-분리-데스크톱-백업)) |
-| E5 백업 폴더 지정·이동 | [백업 폴더](../tests/test_location.py) | 2026-12-16: 같은 드라이브 옮기기, 폴더 선택 창. 다른 드라이브로 옮기기는 실행하지 않음 | 확인 |
+| E5 백업 폴더 지정·이동 | [백업 폴더](../tests/test_location.py) | 2026-12-16: 같은 드라이브 옮기기, 폴더 선택 창. 다른 드라이브로 옮기기는 실행하지 않음 | 일부 확인([남은 일](roadmap.md#e5-백업-폴더-지정이동)) |
 | E6 명령줄 상태 조회 | [상태 조회](../tests/test_agent_status.py), [규격 골든](../tests/test_status_golden.py) | 2026-12-20: 실제 백업 폴더의 `status --json` | 확인 |
 | E7 에이전트의 분리 데스크톱 백업 | [판정·옵션 검사](../tests/test_desktop.py), [상태 조회](../tests/test_agent_status.py) | 없음 | 미확인([남은 일](roadmap.md#e7-에이전트의-분리-데스크톱-백업)) |
 | E8 한 번에 갱신과 진행 현황 | [갱신·진행 현황](../tests/test_refresh.py) | 없음 | 미확인([남은 일](roadmap.md#e8-한-번에-갱신과-진행-현황)) |

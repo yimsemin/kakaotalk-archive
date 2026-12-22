@@ -36,3 +36,8 @@ def test_job_result_ignores_records_before_the_job_started():
     assert job_result(new, since) == ("running", None)
     assert job_result({**new, "state": "finished", "exitCode": 3}, since) == ("finished", 3)
     assert job_result({}, since) == ("none", None)
+
+
+def test_disabled_child_sessions_show_how_to_enable_them():
+    message = preflight(False, NO_SESSION, False, False)[1]
+    assert "관리자 권한" in message and "WTSEnableChildSessions($true)" in message
