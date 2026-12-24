@@ -22,13 +22,12 @@ from pathlib import Path
 from . import credential
 from .clock import now_iso
 from .control import LOGIN_CODE, PROGRESS_FILE
-from .dashboard import LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
+from .dashboard import ICON, LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
 from .jsonio import read_json, write_json
 from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED
 
 ROOT = Path(__file__).resolve().parent.parent
 TITLE = "KakaoTalk Archive 분리 데스크톱 (닫으면 끝납니다 · 최소화하지 마세요)"
-ICON = Path(__file__).with_name("icon.ico")
 CONSOLE_TITLE = "KakaoTalk Archive 분리 데스크톱 — 이 창을 닫으면 분리 데스크톱도 끝납니다"
 JOB_TITLE = "카카오톡 백업 진행 중 - 닫지 마세요"  # desktop --run의 검은 창. 작업이 끝나면 JOB_DONE_TITLE로 바뀐다
 JOB_DONE_TITLE = "카카오톡 백업 끝 - 닫아도 됩니다"

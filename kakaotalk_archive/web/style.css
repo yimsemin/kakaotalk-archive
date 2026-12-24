@@ -1,19 +1,22 @@
 /* 디자인 토큰 → 기본 요소 → 재사용 부품(card·callout·tag·btn·field) → 화면 영역 순서. 글자는 모두 16px 이상. */
 :root {
-  --bg: #f4f6fb; --surface: #fff; --subtle: #e9edf5; --line: #d5dbe8;
-  --text: #1b2030; --muted: #566074;
-  --accent: #2556d6; --on-accent: #fff;
-  --warn-bg: #fff3d6; --warn-text: #6e4300;
-  --ok: #17794a; --danger: #b3261e;
+  color-scheme: light dark;
+  /* 꿀색은 면에만 쓰고(--accent), 글자·링크·테두리는 갈색(--link)을 쓴다. 카카오의 공식 색(#FEE500)은 쓰지 않는다 */
+  --bg: #faf7f1; --surface: #fff; --subtle: #f1ebe0; --line: #dfd5c5;
+  --text: #2b211b; --muted: #6b5d52;
+  --accent: #f2b632; --on-accent: #2b1d12; --link: #7d4a12;
+  --warn-bg: #fbe9d9; --warn-text: #8a3310;
+  --ok: #17794a; --danger: #b3261e; --on-danger: #fff;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   --radius: 8px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #11141b; --surface: #1b212c; --subtle: #0d1016; --line: #2f3647;
-    --text: #e8ebf3; --muted: #a3acbf;
-    --accent: #7ba2ff; --on-accent: #0d1420;
-    --warn-bg: #3a2d12; --warn-text: #ffd58a; --ok: #6fd69a; --danger: #ff8a80;
+    --bg: #171310; --surface: #221c18; --subtle: #120f0c; --line: #40362e;
+    --text: #f1eae2; --muted: #b8aa9c;
+    --accent: #e9b03c; --on-accent: #24180d; --link: #f0c263;
+    --warn-bg: #45261a; --warn-text: #ffb894;
+    --ok: #7fd39b; --danger: #ff8a80; --on-danger: #24110e;
   }
 }
 
@@ -30,7 +33,7 @@ h3 { font-size: 18px; }
 ul { padding-left: 1.2em; }
 code { background: color-mix(in srgb, currentColor 16%, transparent); padding: 0 6px; border-radius: 4px; } /* 배경 면 위에서도 글자색을 따라가 어디서나 보인다 */
 .muted { color: var(--muted); }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
 
 /* 부품: 면 */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s5); }
@@ -42,7 +45,7 @@ code { background: color-mix(in srgb, currentColor 16%, transparent); padding: 0
 .callout--warn { background: var(--warn-bg); color: var(--warn-text); }
 .callout--strong { border-left: 4px solid var(--warn-text); padding: var(--s4); }
 .callout--strong ul { margin-top: var(--s2); display: grid; gap: var(--s1); }
-.callout--danger { background: var(--danger); color: #fff; text-align: center; border-radius: 0; position: sticky; top: 0; z-index: 3; }
+.callout--danger { background: var(--danger); color: var(--on-danger); text-align: center; border-radius: 0; position: sticky; top: 0; z-index: 3; }
 
 /* 부품: 태그 */
 .tag { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 0 var(--s3); color: var(--muted); white-space: nowrap; }
@@ -50,7 +53,7 @@ code { background: color-mix(in srgb, currentColor 16%, transparent); padding: 0
 
 /* 부품: 버튼 */
 .btn { font: inherit; padding: var(--s2) var(--s5); border-radius: var(--radius); border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); cursor: pointer; }
-.btn--ghost { background: transparent; color: var(--accent); }
+.btn--ghost { background: transparent; color: var(--link); border-color: var(--link); }
 .btn--danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 .btn--small { padding: var(--s1) var(--s3); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -65,7 +68,8 @@ code { background: color-mix(in srgb, currentColor 16%, transparent); padding: 0
 .last-range:not(:empty) { margin: var(--s1) 0 var(--s2); }
 input, select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: var(--s1) var(--s2); }
 input[type=number] { width: 8em; }
-details > summary { cursor: pointer; color: var(--accent); }
+input[type=checkbox], input[type=radio] { accent-color: var(--link); }
+details > summary { cursor: pointer; color: var(--link); }
 details[open] > summary { margin-bottom: var(--s3); }
 
 /* 영역: 현황 */
@@ -93,7 +97,7 @@ table.room-data { table-layout: fixed; }
   .room-data.data .num { width: 4.4em; white-space: normal; }
   .room-data.data th, .room-data.data td { padding-inline: var(--s1); }
 }
-.link { font: inherit; font-weight: 600; background: none; border: 0; padding: var(--s1) 0; color: var(--accent); cursor: pointer; }
+.link { font: inherit; font-weight: 600; background: none; border: 0; padding: var(--s1) 0; color: var(--link); cursor: pointer; }
 table.data td div + div { margin-top: var(--s1); }
 .alert { color: var(--warn-text); font-weight: 600; }
 .presets { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
@@ -140,7 +144,7 @@ table.data td div + div { margin-top: var(--s1); }
 .job p { white-space: pre-line; }
 .job-stats { font-size: 20px; font-weight: 700; }
 .job kbd { font: inherit; font-weight: 700; border: 1px solid currentColor; border-radius: 4px; padding: 0 var(--s2); }
-progress { width: 100%; height: 12px; accent-color: var(--accent); }
+progress { width: 100%; height: 12px; accent-color: var(--link); }
 .log { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: var(--s2) var(--s3); max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 16px/1.5 Consolas, "Malgun Gothic", monospace; }
 .row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s2) var(--s4); }
 

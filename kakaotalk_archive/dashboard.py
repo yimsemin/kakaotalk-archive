@@ -35,6 +35,7 @@ from .verify import SUMMARY_FILE
 from .walk_policy import pending_notice
 
 WEB = Path(__file__).parent / "web"
+ICON = Path(__file__).with_name("icon.ico")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_BODY = 64 * 1024
 LOG_DIR = Path(__file__).resolve().parent.parent / "logs"  # 실행 로그 파일(프로젝트 폴더 안, git 제외)
@@ -497,7 +498,7 @@ class Dashboard:
 
             def _send(self, code: int, payload: bytes, content_type: str) -> None:
                 self.send_response(code)
-                self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+                self.send_header("Content-Type", content_type if content_type.startswith("image/") else f"{content_type}; charset=utf-8")
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -518,7 +519,10 @@ class Dashboard:
 
             def do_GET(self) -> None:
                 path = self.path.split("?", 1)[0]
-                if path in STATIC:
+                if path == "/icon.ico":
+                    if self._guard(False):
+                        self._send(200, ICON.read_bytes(), "image/x-icon")
+                elif path in STATIC:
                     if self._guard(False):
                         name, ctype = STATIC[path]
                         text = (WEB / name).read_text(encoding="utf-8")
