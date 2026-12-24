@@ -41,3 +41,11 @@ def test_job_result_ignores_records_before_the_job_started():
 def test_disabled_child_sessions_show_how_to_enable_them():
     message = preflight(False, NO_SESSION, False, False)[1]
     assert "관리자 권한" in message and "WTSEnableChildSessions($true)" in message
+
+
+def test_login_failure_tells_a_locked_account_from_a_wrong_password_and_a_closed_window():
+    from kakaotalk_archive.desktop import login_failure
+
+    assert "잠겼습니다" in login_failure(3335)
+    assert "암호가 맞지 않아" in login_failure(0x807)
+    assert "창이 닫혔습니다" in login_failure(0)

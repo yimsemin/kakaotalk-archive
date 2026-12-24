@@ -56,6 +56,7 @@ KEEP_SESSION_REASONS = {2, 5, 12}
 # 암호가 틀렸다는 신호: 연결 끊김 코드와 로그온 오류. 저장한 암호는 바로 지워 계정 잠금을 막는다
 BAD_PASSWORD_DISCONNECTS = {0x807, 0xA07}
 BAD_PASSWORD_LOGONS = {0, -1073741715}  # 뒤의 값은 STATUS_LOGON_FAILURE(0xC000006D)
+LOCKED_ACCOUNT_DISCONNECT = 0xD07  # 로그인 실패가 많아 Windows 계정이 잠김
 WS_OVERLAPPEDWINDOW, WS_VISIBLE = 0x00CF0000, 0x10000000
 PM_REMOVE, QS_ALLINPUT = 0x1, 0x04FF
 
@@ -74,6 +75,15 @@ def preflight(enabled: bool, child_id: int, remote: bool, mine: bool) -> tuple[s
         return "resume", ""
     return "stop", ("다른 프로그램(BetterGI 등)이 분리 데스크톱을 열어 두어 새로 열 수 없습니다. PC에서는 한 번에 하나만 열 수 있습니다.\n"
                     "그 프로그램에서 분리 데스크톱을 끝내거나 PC를 다시 시작한 뒤 실행하세요.")
+
+
+def login_failure(code: int) -> str:
+    """로그인하지 못한 채 끝났을 때 보일 문구. code는 연결 끊김 코드(끊기지 않고 창이 닫혔으면 0)."""
+    if code == LOCKED_ACCOUNT_DISCONNECT:
+        return "로그인 실패가 많아 Windows 계정이 잠시 잠겼습니다. 10분쯤 기다렸다가 다시 실행하세요. 기다리는 동안에는 암호를 입력하지 마세요."
+    if code in BAD_PASSWORD_DISCONNECTS:
+        return "Windows 암호가 맞지 않아 로그인하지 못했습니다. PIN이 아닌 계정 암호를 입력하세요."
+    return "분리 데스크톱에 로그인하지 않은 채 창이 닫혔습니다."
 
 
 SAFE_ARG = re.compile(r"^[\w.:=/-]+$")
@@ -323,6 +333,7 @@ class _Events:
     def __init__(self, control, hwnd) -> None:
         self.control, self.hwnd = control, hwnd
         self.logged_in, self.disconnected, self.reason = False, False, 0
+        self.code = 0  # 연결 끊김 코드
         self.used_saved = False  # 저장한 암호로 연결했는가
 
     def _reject_saved(self) -> None:
@@ -353,7 +364,7 @@ class _Events:
             detail = self.control.GetErrorDescription(reason, self.reason)
         except Exception:  # 설명을 못 읽어도 코드는 남긴다
             detail = ""
-        self.disconnected = True
+        self.disconnected, self.code = True, reason
         if reason in BAD_PASSWORD_DISCONNECTS:
             self._reject_saved()
         _log(f"연결 끊김 (코드 {reason}, {self.reason}) {detail}".rstrip())
@@ -716,9 +727,10 @@ def _open(job: list[str] | None = None, archive: Path | None = None) -> int:
         return EXIT_PROBLEM
     del connection, callbacks  # 창이 닫힐 때까지 이벤트 연결과 콜백을 유지한다
     if session.child == NO_SESSION:
-        _log("분리 데스크톱에 로그인하지 못한 채 창이 닫혔습니다.")
+        problem = login_failure(events.code)
+        _log(problem)
         if job is not None:
-            write_job(archive, "failed", exitCode=EXIT_STOPPED, message="분리 데스크톱에 로그인하지 못했습니다(암호 입력 전에 창이 닫힘).")
+            write_job(archive, "failed", exitCode=EXIT_STOPPED, message=problem)
             return EXIT_STOPPED
         return EXIT_PROBLEM
     if job is not None:
