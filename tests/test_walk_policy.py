@@ -4,11 +4,14 @@ from kakaotalk_archive.parser import clock_to_hm, newest_message_time, newest_me
 from kakaotalk_archive.walk_policy import (
     CONSECUTIVE,
     MARGIN,
+    UNREAD_LOOKBACK,
     StopRule,
     covered_through,
     decide_stop_before,
     load_state,
     record_pass,
+    record_unread_read,
+    walk_baseline,
 )
 
 T = datetime(2026, 11, 10, 10, 0)
@@ -87,6 +90,34 @@ def test_record_pass_updates_only_for_completed_and_deep_enough_passes(tmp_path)
     deep = datetime(2026, 11, 1)
     assert record_pass(tmp_path, later, completed=True, full=False, since=deep) is True
     assert covered_through(load_state(tmp_path)) == later
+
+
+def test_skipped_unread_rooms_keep_the_next_walk_deep_until_a_walk_skips_none(tmp_path):
+    first, second, third = (datetime(2026, 11, day, 12, 0) for day in (12, 13, 14))
+    record_pass(tmp_path, first, True, False, None)
+
+    def walk(at, skipped):
+        base = walk_baseline(load_state(tmp_path), at)
+        record_pass(tmp_path, at, True, False, None, decide_stop_before(False, None, base), skipped)
+        return base
+
+    assert walk(second, True) == first
+    assert covered_through(load_state(tmp_path)) == second  # 마지막으로 확인한 시각은 그대로 앞으로 간다
+    assert walk(third, True) == first  # 건너뛴 방을 그 사이 읽었을 수 있어 건너뛰기 전까지 내려간다
+    assert walk(third, False) == first
+    assert walk_baseline(load_state(tmp_path), third) == third
+
+
+def test_skipped_unread_lookback_is_capped_and_a_shallow_walk_does_not_clear_it(tmp_path):
+    start = datetime(2026, 11, 12, 12, 0)
+    record_pass(tmp_path, start, True, True, None, None, True)  # 첫 순회에서 건너뜀
+    assert walk_baseline(load_state(tmp_path), start) == start - UNREAD_LOOKBACK
+    later = start + timedelta(days=100)
+    assert walk_baseline(load_state(tmp_path), later) == start  # 기준 시각이 더 오래됐으면 그대로
+    record_unread_read(tmp_path, start, start - timedelta(days=1))
+    assert walk_baseline(load_state(tmp_path), start) == start - UNREAD_LOOKBACK
+    record_unread_read(tmp_path, start, None)
+    assert walk_baseline(load_state(tmp_path), start) == start
 
 
 def test_failure_streak_aborts_only_on_consecutive_failures():

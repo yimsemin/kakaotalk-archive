@@ -85,7 +85,7 @@
 
 ## 대시보드로 쓰기
 
-1. 처음 한 번: [uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치합니다. 톡클라우드를 쓰려면 Chrome도 있어야 합니다.
+1. 처음 한 번: [릴리스](https://github.com/yimsemin/kakaotalk-archive/releases/latest)에서 `Source code (zip)`을 내려받아 원하는 폴더에 압축을 풀고, [uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치합니다. 톡클라우드를 쓰려면 Chrome도 있어야 합니다.
 2. 이 폴더의 `KakaoTalk-Archive.cmd`를 더블클릭합니다. 검은 창(터미널)이 열리고 잠시 뒤 브라우저에 대시보드가 열립니다(처음에는 필요한 것을 내려받느라 오래 걸릴 수 있습니다).
 3. 백업을 프로젝트 폴더 밖(다른 드라이브 등)에 두려면 먼저 화면 아래 ‘백업 현황’의 [폴더 바꾸기]를 누릅니다([백업 폴더](#백업-폴더)). ‘백업’ 탭의 1~4를 차례로 실행합니다(목록 수집 → 대화 내보내기 → 첨부 받기 → 백업 검증). 탭 맨 위에서 단계마다 마지막으로 한 날짜를 볼 수 있습니다. 카카오톡 목록 맨 위에 고정한 방이 있으면 ‘맨 위에 고정한 방 수’에 그 수를 입력합니다. 문제를 확인해야 하면 ‘더 많은 설정’의 ‘디버그 모드’를 켭니다.
 4. ‘용량 정리’ 탭에서 조건을 정하고 [후보 찾기]를 누르면 방별 후보가 나옵니다. [후보 목록 CSV 저장]으로 목록을 받을 수 있습니다.
@@ -187,6 +187,10 @@ uv run python -m kakaotalk_archive desktop --run
 # 목록 수집→내보내기→첨부 받기→검증을 한 번에(자세한 내용은 docs/agent-interface.md)
 uv run python -m kakaotalk_archive refresh --mode full   # text(대화만)·files(파일만)·full. --read-unread는 안읽은 방도 읽음 처리
 
+# 저장한 대화에서 찾기 (접속하지 않음)
+uv run python -m kakaotalk_archive search 제주 숙소                          # 한 메시지에 모두 있는 것을 최근 순으로 50개까지(--limit으로 변경)
+uv run python -m kakaotalk_archive search 계약서 --room 회사 --since 2026-01-01  # 방·보낸 사람(--sender)·날짜(--since, --until)로 좁히기
+
 # 백업 폴더 보기·바꾸기
 uv run python -m kakaotalk_archive folder                        # 지금 폴더
 uv run python -m kakaotalk_archive folder D:\KakaoBackup --move  # 백업을 옮기고 그 폴더를 씀
@@ -210,7 +214,7 @@ uv run pytest   # 테스트
 - 정한 폴더를 찾을 수 없으면(외장 디스크를 뺀 경우 등) 새 백업을 만들지 않고 멈춰서 알립니다. 연결하거나 폴더를 다시 고릅니다.
 - 위치는 `config.local.toml`의 `[archive] path`에 저장합니다. 프로젝트 폴더를 지워도 밖에 둔 백업은 남습니다.
 
-아래와 이 문서의 `archive/`는 정한 백업 폴더를 뜻합니다. `archive/index.md`가 방 목록입니다. AI에게 자료를 찾게 할 때는 이 목록부터 읽고 해당 방 폴더만 열게 합니다(폴더를 바꿨으면 새 경로를 알려 줍니다). 방 폴더는 `archive/<방 ID>_<제목>/`(톡클라우드에 없는 방은 `pc-…` ID)이고 `messages/YYYY-MM.txt`, `files/`, `media/`, `manifest.json`, `attachments.json`이 들어 있습니다. 대화 내보내기의 처리 결과는 `archive/report.md`에 있습니다.
+아래와 이 문서의 `archive/`는 정한 백업 폴더를 뜻합니다. `archive/index.md`가 방 목록입니다. AI에게 자료를 찾게 할 때는 이 목록부터 읽고 해당 방 폴더만 열게 합니다(폴더를 바꿨으면 새 경로를 알려 줍니다). 어느 방인지 모르면 `search`로 찾습니다. 방 폴더는 `archive/<방 ID>_<제목>/`(톡클라우드에 없는 방은 `pc-…` ID)이고 `messages/YYYY-MM.txt`, `files/`, `media/`, `manifest.json`, `attachments.json`이 들어 있습니다. 대화 내보내기의 처리 결과는 `archive/report.md`에 있습니다.
 
 `run`과 `process`는 `snapshot`이 만든 `archive/cloud_snapshot.json`을 읽습니다(`--cloud`로 다른 파일 지정).
 

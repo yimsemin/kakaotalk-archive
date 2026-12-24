@@ -98,6 +98,18 @@ def test_first_run_goes_to_the_end_then_next_run_stops_before_the_covered_time(r
     assert datetime.fromisoformat(state(archive)["coveredThrough"]) >= covered
 
 
+def test_run_after_skipping_unread_rooms_goes_back_until_they_are_read(run):
+    go, calls, behavior, archive = run
+    go()
+    covered = datetime.fromisoformat(state(archive)["coveredThrough"])
+    behavior["walk"] = FakeWalk(skipped_unread=2)
+    go()
+    since = state(archive)["unreadSkippedSince"]
+    assert datetime.fromisoformat(since) == covered
+    assert go("--read-unread") == 0 and calls["walk"][2].stop_before == covered - timedelta(minutes=2)
+    assert "unreadSkippedSince" not in state(archive)  # 건너뛴 방까지 모두 읽었다
+
+
 def test_full_ignores_covered_time_and_since_overrides_it(run):
     go, calls, behavior, archive = run
     go()
@@ -323,3 +335,13 @@ def test_person_rule_adds_a_search_check_and_reports_when_it_cannot_finish(run, 
     assert go() == 1
     assert len(searched) == 1  # 화면이 예상과 다르면 다음 이름은 시도하지 않는다
     assert json.loads((archive / "state.json").read_text(encoding="utf-8"))["lastSearch"]["failed"] == "검색창을 찾지 못함"
+
+
+def test_missing_cloud_list_stops_before_opening_any_room(run, capsys):
+    go, calls, _, archive = run
+    missing = str(archive / "none.json")
+    assert go("--cloud", missing) == 2 and not calls["walk"]
+    assert "톡클라우드 목록 수집" in capsys.readouterr().err
+    assert json.loads((archive / "progress.json").read_text(encoding="utf-8"))["outcome"]["kind"] == "aborted"
+    assert go("--cloud", missing, "--inbox-only") == 0 and len(calls["walk"]) == 1  # 저장하지 않는 내보내기는 목록이 없어도 된다
+    assert cli.main(["--archive", str(archive), "process"]) == 2

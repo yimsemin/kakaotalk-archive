@@ -80,14 +80,16 @@ def _match_export(ex: Export, state: dict, policy: Policy, cloud: list[CloudRoom
     return m
 
 
-def _separate_shared_cloud_rooms(matches: dict[Path, Match]) -> None:
-    """서로 다른 PC 방이 한 클라우드 방에 몰리면 섞이지 않게 모두 PC ID로 따로 저장하도록 바꾼다."""
+def _separate_shared_cloud_rooms(exports: Exports, matches: dict[Path, Match]) -> None:
+    """서로 다른 PC 방이 한 클라우드 방에 몰리면 섞이지 않게 모두 PC ID로 따로 저장하도록 바꾼다.
+    PC ID와 이름이 모두 같으면 한 방을 두 번 내보낸 것(그 사이 첫날에 새 메시지가 옴)이라 그대로 합친다."""
+    rooms = {path: (ex.local_id or path.name, ex.title) for path, ex in exports}
     claimed: dict[str, list[Path]] = {}
     for path, m in matches.items():
         if m.room:
             claimed.setdefault(m.room.id, []).append(path)
     for paths in claimed.values():
-        if len(paths) > 1:
+        if len({rooms[path] for path in paths}) > 1:
             for path in paths:
                 matches[path] = Match(None, None, "여러 PC 방이 같은 클라우드 방에 매칭되어 PC ID로 따로 저장")
 
@@ -199,7 +201,7 @@ def process_inbox(root: Path, snapshot: Path, policy: Policy) -> Report:
     legacy.migrate_ids(root, state, exports)
     pc_titles = _count_pc_titles(state, exports)
     matches = {path: _match_export(ex, state, policy, cloud, cloud_by_id, pc_titles) for path, ex in exports}
-    _separate_shared_cloud_rooms(matches)
+    _separate_shared_cloud_rooms(exports, matches)
     known = catalog(root, snapshot) if policy.uses_people else {}  # 사람 규칙은 전에 본 대화까지 함께 본다
     unverified = policy.uses_people and marks.get("verified") is False
     _save_exports(root, exports, matches, state, policy, report, known, found, unverified)

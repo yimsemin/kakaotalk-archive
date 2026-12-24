@@ -280,3 +280,10 @@ def test_room_with_failed_downloads_is_not_marked_checked_and_is_retried(tmp_pat
     assert run(full=True, max_items=1, workers=1).stopped
     assert (events[-1]["checked"], events[-1]["downloaded"]) == (0, 1)
     assert events[-1]["stopReason"]
+    assert run(full=True).failed == []
+    listed.extend([item(4), item(5)])
+    chat.update(count=5, size=15)
+    assert run(max_items=1, workers=1).stopped  # 새 항목을 받는 도중 멈추면
+    resumed = run()
+    assert (resumed.rooms_full, resumed.rooms_quick) == (1, 0)  # 다음에는 빠른 확인이 아니라 전체 목록으로 남은 항목을 찾는다
+    assert run().rooms_unchanged == 1

@@ -50,3 +50,11 @@ def test_local_id_ignores_join_lines_at_day_start():
     b = parse_export(HEAD + JOIN + "[민수] [오전 9:07] 둘\n")
     assert a.local_id != b.local_id  # 입장 줄이 같아도 첫 메시지가 다르면 다른 방
     assert a.local_id != a.id_with_system_lines
+
+
+def test_merge_ignores_blank_line_added_to_the_last_message_of_a_day():
+    day1 = "--------------- 2024년 1월 2일 화요일 ---------------\n[철수] [오전 9:05] 하나\n"
+    day2 = "\n--------------- 2024년 1월 3일 수요일 ---------------\n[철수] [오전 9:05] 둘\n"
+    merged = merge(parse_export(day1), parse_export(day1 + day2))
+    assert merged.message_count == 2
+    assert merge(merged, parse_export(day1)).message_count == 2

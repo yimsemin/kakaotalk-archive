@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .config import Policy
+from .config import ConfigError, Policy
 from .control import LOGIN_CODE, STOP_REASON, TIME_LIMIT_REASON, RunControl
 from .pipeline import process_inbox
 from .rooms import read_marks, write_marks
@@ -157,11 +157,12 @@ def _walk(opts: RunOptions, policy: Policy, inbox: Path, control: RunControl, st
     walk = walk_and_export(inbox, opts.limit, max_seconds=opts.seconds, stop_rule=StopRule(stop_before, policy.pinned_rows), control=control)
     print(f"목록 내보내기: 방 {walk.rows}개 확인 완료 (내보냄 {len(walk.exported)} · 안읽어서 건너뜀 {walk.skipped_unread}){_failed_clause(walk)}")
     print(f"[목록 내보내기] 끝 ({_walk_outcome(walk)[1]})")
-    if record_pass(opts.archive, started_at, walk.finished or walk.stopped_by_rule, opts.full, since):
+    if record_pass(opts.archive, started_at, walk.finished or walk.stopped_by_rule, opts.full, since, stop_before, walk.skipped_unread > 0):
         print(f"기준 시각을 {started_at:%Y-%m-%d %H:%M}로 갱신했습니다.")
     else:
         print("기준 시각은 갱신하지 않았습니다(목록을 끝까지 또는 기준 시각까지 보지 않았거나, 지난 기준 시각보다 얕은 기간 지정).")
     if walk.skipped_unread and not opts.read_unread:
+        print("건너뛴 방은 읽은 뒤 다시 실행하면 백업합니다(마지막 대화가 30일 이내인 방). 그보다 오래된 방은 --since로 날짜를 지정하세요.")
         print("안읽은 방도 백업하려면 ‘안읽은 방도 읽어서 백업’(명령줄은 --read-unread)을 켜고 실행하세요. 읽음 처리됩니다.")
     return walk
 
@@ -181,12 +182,13 @@ def _read_unread(opts: RunOptions, inbox: Path, control: RunControl, walk):
 def _export_from_kakaotalk(opts: RunOptions, policy: Policy, control: RunControl) -> Exported:
     """카카오톡을 조작해 _inbox로 내보낸다."""
     from .ui import kakaotalk_version
-    from .walk_policy import KEEP, covered_through, decide_stop_before, load_state, range_start_of, record_run_start
+    from .walk_policy import KEEP, decide_stop_before, load_state, range_start_of, record_run_start, record_unread_read, walk_baseline
 
     print(f"카카오톡 PC 버전: {kakaotalk_version()}")
     inbox, state = opts.archive / "_inbox", load_state(opts.archive)
     since = datetime.fromisoformat(opts.since) if opts.since else None
-    stop_before = decide_stop_before(opts.full, since, covered_through(state))
+    started_at = datetime.now().replace(microsecond=0)
+    stop_before = decide_stop_before(opts.full, since, walk_baseline(state, started_at))
     done = Exported(range_start=KEEP if opts.only_unread else range_start_of(stop_before), stop_before=stop_before)
     record_run_start(opts.archive, done.range_start)  # 이전 실행의 실패 기록은 여기서 사라진다
     if policy.uses_people:  # 검색 확인을 마치기 전에 끊겨도 대상이 아닌 방의 내보내기를 지우지 않게 먼저 적는다
@@ -200,6 +202,8 @@ def _export_from_kakaotalk(opts: RunOptions, policy: Policy, control: RunControl
         else:
             done.unread = _read_unread(opts, inbox, control, done.walk)
             done.code = done.code if done.unread.emptied else EXIT_STOPPED
+            if done.walk and (done.walk.finished or done.walk.stopped_by_rule) and done.unread.emptied and not done.unread.failures:
+                record_unread_read(opts.archive, started_at, stop_before)
     if policy.uses_people and not control.stopped and not done.interrupted:
         _verify_by_search(opts, policy, control, done)
     return done
@@ -248,10 +252,16 @@ def _record_run_end(opts: RunOptions, control: RunControl, saved_titles: set[str
               + (f". 저장하지 못한 방: {', '.join(failed)}" if failed else ""))
 
 
+def _require_snapshot(cloud: Path) -> None:
+    if not cloud.exists():
+        raise ConfigError(f"톡클라우드 목록이 없습니다({cloud}). 먼저 ‘톡클라우드 목록 수집’(명령줄은 snapshot --headed)을 실행하세요.")
+
+
 def save_inbox(archive: Path, cloud: Path, policy: Policy) -> set[str]:
     """_inbox를 매칭·저장하고 보고서를 출력한다. 저장된 방의 제목을 돌려준다."""
     from .walk_policy import clear_pending
 
+    _require_snapshot(cloud)
     print("[저장] 시작")
     report = process_inbox(archive, cloud, policy)
     clear_pending(archive)
@@ -293,6 +303,8 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
     control, code, outcome = RunControl(opts.archive, "run", debug=opts.debug), EXIT_STOPPED, ("aborted", "중단")
     error_code = ""
     try:
+        if not opts.inbox_only:
+            _require_snapshot(opts.cloud)  # 몇 시간 내보낸 뒤 저장하지 못하는 일이 없게 먼저 본다
         done = _export_from_kakaotalk(opts, policy, control)
         saved: set[str] = set()
         held = False
@@ -321,7 +333,7 @@ def run_backup(opts: RunOptions, policy: Policy, echo_settings: bool) -> int:
             outcome = outcome[0], f"{outcome[1]} · 내보낸 파일은 아직 백업에 저장하지 않았습니다."
         print(result_line(done))
         return code
-    except UiError as exc:
+    except (UiError, ConfigError) as exc:
         print(f"중단: {exc}", file=sys.stderr)
         code, outcome = EXIT_STOPPED, ("aborted", f"중단: {exc}")
         error_code = LOGIN_CODE if isinstance(exc, LoginRequired) else ""

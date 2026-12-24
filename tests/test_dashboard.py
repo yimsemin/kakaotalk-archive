@@ -200,6 +200,16 @@ def test_api_requires_the_token_and_a_local_host_name(server):
     assert call(port, "GET", "/api/nothing", token=dash.token)[0] == 404
 
 
+def test_icon_is_served_as_an_image_only_to_a_local_host_name(server):
+    _, port = server
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", "/icon.ico")
+    resp = conn.getresponse()
+    assert (resp.status, resp.getheader("Content-Type"), resp.read()[:4]) == (200, "image/x-icon", b"\x00\x00\x01\x00")
+    conn.close()
+    assert call(port, "GET", "/icon.ico", host="evil.example")[0] == 403
+
+
 def test_a_rejected_post_is_answered_only_after_its_body_is_read(server):
     """본문을 남긴 채 응답하고 닫으면 Windows가 연결을 강제로 끊어 거절 응답(403)이 상대에게 닿지 않을 수 있다."""
     import select

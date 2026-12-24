@@ -22,7 +22,7 @@ from pathlib import Path
 from . import credential
 from .clock import now_iso
 from .control import LOGIN_CODE, PROGRESS_FILE
-from .dashboard import LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
+from .dashboard import ICON, LOCK_FILE, LOG_DIR, URL_FILE, _in_remote_session, _set_window_title, _try_lock, _windows_session
 from .jsonio import read_json, write_json
 from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED
 
@@ -47,7 +47,8 @@ READY_WAIT = 5  # 로그인한 뒤 안의 바탕 화면이 준비되기를 기�
 ENABLE_COMMAND = ("Add-Type -Namespace Native -Name Wts -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSEnableChildSessions(bool enable);'; "
                   "[Native.Wts]::WTSEnableChildSessions($true)")
 
-SM_CXSCREEN, SM_CYSCREEN = 0, 1
+SM_CXSCREEN, SM_CYSCREEN, SM_CXICON, SM_CXSMICON = 0, 1, 11, 49
+WM_SETICON, ICON_SMALL, ICON_BIG, IMAGE_ICON, LR_LOADFROMFILE = 0x80, 0, 1, 1, 0x10
 MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_SETFOREGROUND, IDYES = 0x4, 0x30, 0x100, 0x10000, 6
 WM_CLOSE, GWLP_WNDPROC = 0x10, -4
 # 연결이 끊긴 확장 이유: 로그오프(2, 12)나 다른 연결이 가져감(5)이면 이 창에서 끝내지 않는다
@@ -55,6 +56,7 @@ KEEP_SESSION_REASONS = {2, 5, 12}
 # 암호가 틀렸다는 신호: 연결 끊김 코드와 로그온 오류. 저장한 암호는 바로 지워 계정 잠금을 막는다
 BAD_PASSWORD_DISCONNECTS = {0x807, 0xA07}
 BAD_PASSWORD_LOGONS = {0, -1073741715}  # 뒤의 값은 STATUS_LOGON_FAILURE(0xC000006D)
+LOCKED_ACCOUNT_DISCONNECT = 0xD07  # 로그인 실패가 많아 Windows 계정이 잠김
 WS_OVERLAPPEDWINDOW, WS_VISIBLE = 0x00CF0000, 0x10000000
 PM_REMOVE, QS_ALLINPUT = 0x1, 0x04FF
 
@@ -73,6 +75,15 @@ def preflight(enabled: bool, child_id: int, remote: bool, mine: bool) -> tuple[s
         return "resume", ""
     return "stop", ("다른 프로그램(BetterGI 등)이 분리 데스크톱을 열어 두어 새로 열 수 없습니다. PC에서는 한 번에 하나만 열 수 있습니다.\n"
                     "그 프로그램에서 분리 데스크톱을 끝내거나 PC를 다시 시작한 뒤 실행하세요.")
+
+
+def login_failure(code: int) -> str:
+    """로그인하지 못한 채 끝났을 때 보일 문구. code는 연결 끊김 코드(끊기지 않고 창이 닫혔으면 0)."""
+    if code == LOCKED_ACCOUNT_DISCONNECT:
+        return "로그인 실패가 많아 Windows 계정이 잠시 잠겼습니다. 10분쯤 기다렸다가 다시 실행하세요. 기다리는 동안에는 암호를 입력하지 마세요."
+    if code in BAD_PASSWORD_DISCONNECTS:
+        return "Windows 암호가 맞지 않아 로그인하지 못했습니다. PIN이 아닌 계정 암호를 입력하세요."
+    return "분리 데스크톱에 로그인하지 않은 채 창이 닫혔습니다."
 
 
 SAFE_ARG = re.compile(r"^[\w.:=/-]+$")
@@ -322,6 +333,7 @@ class _Events:
     def __init__(self, control, hwnd) -> None:
         self.control, self.hwnd = control, hwnd
         self.logged_in, self.disconnected, self.reason = False, False, 0
+        self.code = 0  # 연결 끊김 코드
         self.used_saved = False  # 저장한 암호로 연결했는가
 
     def _reject_saved(self) -> None:
@@ -352,7 +364,7 @@ class _Events:
             detail = self.control.GetErrorDescription(reason, self.reason)
         except Exception:  # 설명을 못 읽어도 코드는 남긴다
             detail = ""
-        self.disconnected = True
+        self.disconnected, self.code = True, reason
         if reason in BAD_PASSWORD_DISCONNECTS:
             self._reject_saved()
         _log(f"연결 끊김 (코드 {reason}, {self.reason}) {detail}".rstrip())
@@ -382,6 +394,19 @@ def _confirm_close(hwnd, may_close):
     return callback
 
 
+def _set_icon(hwnd) -> None:
+    """제목 표시줄과 작업 표시줄의 아이콘을 바꾼다. 읽지 못하면 Windows 기본 아이콘으로 둔다."""
+    user32 = ctypes.WinDLL("user32")
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    for kind, metric in ((ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)):
+        size = user32.GetSystemMetrics(metric)
+        icon = user32.LoadImageW(None, str(ICON), IMAGE_ICON, size, size, LR_LOADFROMFILE)
+        if icon:
+            user32.SendMessageW(hwnd, WM_SETICON, kind, icon)
+
+
 def create_window(width: int, height: int, visible: bool = True):
     """원격 데스크톱 컨트롤을 담은 창을 만들고 자식 세션용으로 설정한다(연결은 하지 않는다). (창 핸들, 컨트롤)."""
     import comtypes
@@ -405,6 +430,7 @@ def create_window(width: int, height: int, visible: bool = True):
         raise OSError(f"창을 만들지 못함 (Windows 오류 {ctypes.get_last_error()})")
     user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
     user32.SetWindowTextW(hwnd, TITLE)
+    _set_icon(hwnd)
 
     unknown = ctypes.POINTER(comtypes.IUnknown)()
     atl.AtlAxGetControl.argtypes = [wintypes.HWND, ctypes.POINTER(ctypes.POINTER(comtypes.IUnknown))]
@@ -701,9 +727,10 @@ def _open(job: list[str] | None = None, archive: Path | None = None) -> int:
         return EXIT_PROBLEM
     del connection, callbacks  # 창이 닫힐 때까지 이벤트 연결과 콜백을 유지한다
     if session.child == NO_SESSION:
-        _log("분리 데스크톱에 로그인하지 못한 채 창이 닫혔습니다.")
+        problem = login_failure(events.code)
+        _log(problem)
         if job is not None:
-            write_job(archive, "failed", exitCode=EXIT_STOPPED, message="분리 데스크톱에 로그인하지 못했습니다(암호 입력 전에 창이 닫힘).")
+            write_job(archive, "failed", exitCode=EXIT_STOPPED, message=problem)
             return EXIT_STOPPED
         return EXIT_PROBLEM
     if job is not None:

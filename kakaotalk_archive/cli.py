@@ -1,4 +1,4 @@
-"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / status(상태 조회) / refresh(목록 수집→내보내기→첨부 받기→검증을 한 번에) / dashboard(웹 대시보드) / desktop(분리 데스크톱, 시험 중) / folder(백업 폴더 보기·바꾸기)."""
+"""명령줄: snapshot(톡클라우드 수집) / download(첨부 받기) / suggest(정리 후보) / cleanup(휴지통 정리) / run(내보내기+저장) / process(받아 둔 내보내기만 저장) / verify(검증) / status(상태 조회) / search(대화 검색) / refresh(목록 수집→내보내기→첨부 받기→검증을 한 번에) / dashboard(웹 대시보드) / desktop(분리 데스크톱, 시험 중) / folder(백업 폴더 보기·바꾸기)."""
 from __future__ import annotations
 
 import argparse
@@ -109,6 +109,13 @@ def _build_parser() -> argparse.ArgumentParser:
     stat = sub.add_parser("status", help="백업의 최신 정도와 사용자가 해야 할 일을 보여 준다(접속하지 않음, 읽기 전용)")
     stat.add_argument("--json", action="store_true", help="한 줄 JSON으로 출력한다(규격: docs/agent-interface.md)")
     stat.add_argument("--schema", type=int, help="받을 규격 번호(기본: 가장 새 번호). 지원하지 않는 번호면 종료 코드 2")
+    find = sub.add_parser("search", help="저장한 대화에서 낱말을 찾아 최근 순으로 보여 준다(접속하지 않음, 읽기 전용)")
+    find.add_argument("words", nargs="+", help="찾을 말. 여러 개면 한 메시지에 모두 있는 것만 찾는다")
+    find.add_argument("--room", help="이 방만 찾는다(방 ID, 또는 방 이름의 일부)")
+    find.add_argument("--sender", help="이 사람이 보낸 메시지만 찾는다(이름의 일부)")
+    find.add_argument("--since", type=_date, metavar="YYYY-MM-DD", help="이 날짜부터")
+    find.add_argument("--until", type=_date, metavar="YYYY-MM-DD", help="이 날짜까지")
+    find.add_argument("--limit", type=int, default=50, help="보여 줄 최대 메시지 수(기본 50, 0=제한 없음)")
     ref = sub.add_parser("refresh", help="목록 수집→대화 내보내기→(full은 첨부 받기)→검증을 한 번에 실행한다(에이전트·스크립트용, Windows 전용)")
     ref.add_argument("--mode", choices=("text", "files", "full"), default="text", help="무엇을 백업할까. text: 대화만 / files: 파일(첨부)만 / full: 대화와 파일. 모두 지난번에 백업한 곳 이후의 새 것만 가져온다")
     ref.add_argument("--read-unread", action="store_true", help="안읽은 방도 열어서 백업한다(읽음 처리됨). 없으면 안읽은 방은 열지 않는다")
@@ -155,6 +162,24 @@ def _status(args) -> int:
     print(f"대화 확인 기준 시각: {status['last_success_at'] or '없음'}")
     for item in status["needs_user"]:
         print(f"확인 필요: {item['message']}")
+    return EXIT_OK
+
+
+def _search(args) -> int:
+    from .search import search
+
+    hits = search(args.archive, args.words, args.room, args.sender, args.since, args.until)
+    if not hits:
+        print("찾은 메시지가 없습니다.")
+        return EXIT_OK
+    shown = hits[:args.limit] if args.limit > 0 else hits
+    print(f"찾은 메시지 {len(hits)}개" + (f" 중 최근 {len(shown)}개" if len(shown) < len(hits) else ""))
+    path = None
+    for hit in shown:
+        if hit.path != path:
+            path = hit.path
+            print(f"\n{hit.title} — {path}")
+        print(f"  {hit.at:%Y-%m-%d %H:%M} {hit.sender}: " + hit.text.replace("\n", "\n    "))
     return EXIT_OK
 
 
@@ -329,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
             return _snapshot(args)
         if args.cmd == "verify":
             return _verify(args)
+        if args.cmd == "search":
+            return _search(args)
         if args.cmd == "suggest":
             return _suggest(args)
         policy = load_policy(args.config)
