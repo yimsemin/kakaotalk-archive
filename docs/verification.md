@@ -39,3 +39,4 @@ PR·병합에는 CI가 자동으로 실행되지 않는다. 릴리스 태그를 
 | E6 명령줄 상태 조회 | [상태 조회](../tests/test_agent_status.py), [규격 골든](../tests/test_status_golden.py) | 2026-12-20: 실제 백업 폴더의 `status --json` | 확인 |
 | E7 에이전트의 분리 데스크톱 백업 | [판정·옵션 검사](../tests/test_desktop.py), [상태 조회](../tests/test_agent_status.py) | 없음 | 미확인([남은 일](roadmap.md#e7-에이전트의-분리-데스크톱-백업)) |
 | E8 한 번에 갱신과 진행 현황 | [갱신·진행 현황](../tests/test_refresh.py) | 없음 | 미확인([남은 일](roadmap.md#e8-한-번에-갱신과-진행-현황)) |
+| E9 대화 검색 | [검색](../tests/test_search.py) | 없음(로컬 파일만 읽는다) | 확인 |

@@ -28,6 +28,14 @@ class Message:
     def key(self) -> tuple:
         return (self.sender, self.clock, self.lines)
 
+    @property
+    def merge_key(self) -> tuple:
+        """병합할 때 같은 메시지인지 보는 키. 날의 마지막 메시지는 다음 날짜 구분선이 생긴 뒤 내보내면 끝에 빈 줄이 붙기도 해서 끝의 빈 줄은 보지 않는다."""
+        end = len(self.lines)
+        while end > 1 and not self.lines[end - 1]:
+            end -= 1
+        return (self.sender, self.clock, self.lines[:end])
+
     def render(self) -> str:
         if self.sender is None:
             return "\n".join(self.lines)
@@ -149,7 +157,7 @@ def merge(old: Export, new: Export) -> Export:
         if a is None or b is None:
             merged.days[iso] = a or b
             continue
-        ka, kb = [m.key for m in a.messages], [m.key for m in b.messages]
+        ka, kb = [m.merge_key for m in a.messages], [m.merge_key for m in b.messages]
         msgs: list[Message] = []
         for tag, i1, i2, j1, j2 in SequenceMatcher(None, ka, kb, autojunk=False).get_opcodes():
             if tag == "equal":

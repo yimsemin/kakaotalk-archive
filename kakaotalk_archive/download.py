@@ -244,7 +244,7 @@ async def download_room(download, root: Path, room: CloudRoom, kind: str, items:
 
 def sync_decision(previous: dict | None, now: dict, full: bool) -> str:
     """방×종류를 어떻게 확인할지. skip: 항목 수·용량이 지난번과 같다 / quick: 달라져서 최신순으로 새 항목만 확인 /
-    full: 전체 확인 요청이거나 지난번 기록이 없어(첫 실행·중단) 전체 목록으로 확인."""
+    full: 전체 확인 요청이거나 지난번 기록이 없어(첫 실행, 받는 도중 멈춤·실패) 전체 목록으로 확인."""
     if full or previous is None:
         return "full"
     return "skip" if previous == now else "quick"
@@ -362,6 +362,8 @@ async def run_download(profile: Path, root: Path, rooms_filter: set[str] | None,
                 title, kind = "", ""
                 publish()
                 continue
+            if not dry_run and sync.get(kind, {}).pop(rid, None) is not None:
+                save_sync(root, sync)  # 최신 것부터 받으므로, 도중에 멈추면 빠른 확인으로는 그 아래 남은 항목을 찾지 못한다. 다음 실행이 전체 목록을 보게 한다
             s = current = Stats()
             stop = False
             try:

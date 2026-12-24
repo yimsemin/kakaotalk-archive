@@ -111,3 +111,11 @@ def test_two_pc_rooms_matching_one_cloud_room_are_kept_apart(tmp_path):
     report = process_inbox(root, write_snapshot(tmp_path, ("c1", "철수", ["a.pdf"])), Policy())  # 둘 다 첨부 파일명으로 c1에 맞는다
     assert not report.saved and len(report.local) == 2 and all("여러 PC 방" in reason for _, reason in report.local)
     assert not (root / "c1_철수").exists() and len(list(root.glob("pc-*"))) == 2
+
+
+def test_new_room_exported_twice_on_its_first_day_is_saved_once(tmp_path):
+    first = HEAD + "--------------- 2024년 1월 2일 화요일 ---------------\n[철수] [오전 9:05] 하나\n[나] [오전 9:06] 둘\n[철수] [오전 9:07] 셋\n"
+    root = make_inbox(tmp_path, **{"1": first, "2": first + "[나] [오전 9:08] 넷\n"})
+    report = process_inbox(root, write_snapshot(tmp_path, ("id1", "철수")), Policy())
+    assert {s[0] for s in report.saved} == {"id1"} and not report.local and not list(root.glob("pc-*"))
+    assert read_json(root / "id1_철수" / "manifest.json")["messageCount"] == 4

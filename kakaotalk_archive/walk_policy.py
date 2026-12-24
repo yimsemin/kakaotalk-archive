@@ -13,6 +13,7 @@ from .clock import now_iso
 from .jsonio import read_json, write_json
 
 MARGIN = timedelta(minutes=2)  # 메시지 시각이 분 단위라 기준 시각 근처는 새 메시지로 보고 연다
+UNREAD_LOOKBACK = timedelta(days=30)  # 건너뛴 안읽은 방을 찾으려고 기준 시각보다 더 내려가는 한도(계속 안읽은 채 두는 방 때문에 순회가 끝없이 길어지지 않게)
 CONSECUTIVE = 3  # 안 바뀐 방이 이만큼 연달아 나와야 멈춘다(한 방의 이상한 시각 하나로 멈추지 않게)
 FAILURE_LIMIT = 5  # 열기·저장이 연속으로 이만큼 실패하면 계속하지 않고 중단한다
 
@@ -61,6 +62,18 @@ def load_state(archive: Path) -> dict:
 def covered_through(state: dict) -> datetime | None:
     value = state.get("coveredThrough")
     return datetime.fromisoformat(value) if value else None
+
+
+def _unread_since(state: dict, now: datetime) -> datetime | None:
+    """건너뛴 안읽은 방의 새 대화가 시작될 수 있는 가장 이른 시각(한도 적용). 건너뛴 방이 없으면 None."""
+    value = state.get("unreadSkippedSince")
+    return max(datetime.fromisoformat(value), now - UNREAD_LOOKBACK) if value else None
+
+
+def walk_baseline(state: dict, now: datetime) -> datetime | None:
+    """다음 순회가 내려갈 기준 시각. 지난 순회에서 안읽은 방을 건너뛰었으면, 그 뒤 다른 기기에서 읽은 방도 찾도록 건너뛰기 전의 기준까지 내려간다."""
+    covered, unread = covered_through(state), _unread_since(state, now)
+    return min(covered, unread) if covered and unread else covered
 
 
 KEEP = object()  # record_run_start에서 이전 실행의 구간을 그대로 두라는 뜻
@@ -135,16 +148,39 @@ def pending_notice(pending: dict) -> str:
     return " ".join(lines)
 
 
-def record_pass(archive: Path, started_at: datetime, completed: bool, full: bool, since: datetime | None) -> bool:
+def record_pass(archive: Path, started_at: datetime, completed: bool, full: bool, since: datetime | None,
+                stop_before: datetime | None = None, skipped_unread: bool = False) -> bool:
     """순회가 끝나면 기준 시각을 갱신한다. 갱신했으면 True.
     목록 끝까지 갔거나 멈춤 규칙으로 끝난 순회만 인정한다. 기간 지정 순회는 지난 기준 시각보다 깊이 내려갔을 때만 인정한다
-    (그보다 얕으면 그 아래 방은 확인하지 않았으므로 기준 시각을 앞으로 옮길 수 없다)."""
+    (그보다 얕으면 그 아래 방은 확인하지 않았으므로 기준 시각을 앞으로 옮길 수 없다).
+    stop_before: 이번 순회가 내려가려던 시각(None은 목록 전체), skipped_unread: 안읽은 방을 건너뛰고 끝났는가."""
     if not completed:
         return False
     state = load_state(archive)
     previous = covered_through(state)
     if since is not None and not full and (previous is None or since > previous):
         return False
+    if skipped_unread:
+        since_times = filter(None, (previous or started_at - UNREAD_LOOKBACK, _unread_since(state, started_at)))
+        state["unreadSkippedSince"] = min(since_times).isoformat(timespec="seconds")
+    else:
+        _clear_unread_since(state, started_at, stop_before)
     state["coveredThrough"] = started_at.isoformat(timespec="seconds")
     write_json(archive / "walk_state.json", state)
+    return True
+
+
+def record_unread_read(archive: Path, started_at: datetime, stop_before: datetime | None) -> None:
+    """순회를 마친 뒤 안읽은 방까지 모두 읽었으면 건너뛴 기록을 지운다."""
+    state = load_state(archive)
+    if _clear_unread_since(state, started_at, stop_before):
+        write_json(archive / "walk_state.json", state)
+
+
+def _clear_unread_since(state: dict, started_at: datetime, stop_before: datetime | None) -> bool:
+    """건너뛴 구간까지 내려간 순회일 때만 기록을 지운다."""
+    unread = _unread_since(state, started_at)
+    if unread is None or stop_before is not None and stop_before > unread:
+        return False
+    del state["unreadSkippedSince"]
     return True
