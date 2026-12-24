@@ -34,9 +34,9 @@ PR·병합에는 CI가 자동으로 실행되지 않는다. 릴리스 태그를 
 | E1 로컬 대시보드 | [대시보드](../tests/test_dashboard.py) | 2026-12-15: 임시 데이터로 백업·용량 정리 화면과 좁은 화면(375px). 휴지통 이동 승인과 [보고서 열기]는 누르지 않음 | 일부 확인([남은 일](roadmap.md#e1-로컬-대시보드)) |
 | E2 진행률과 방별 현황 | [받기](../tests/test_download.py), [방별 집계](../tests/test_dashboard.py) | 2026-12-10: 임시 백업과 모의 작업의 진행률·완료 표시 | 확인 |
 | E3 예약 실행 | [시작·대기·건너뜀](../tests/test_schedule.py) | 2026-12-22: 임시 데이터로 예약 저장 화면. 예약한 시각의 실제 내보내기는 실행하지 않음 | 일부 확인([남은 일](roadmap.md#e3-예약-실행)) |
-| E4 분리 데스크톱 백업 | [연결 전 판정](../tests/test_desktop.py), [다른 화면의 대시보드](../tests/test_dashboard.py), [암호 저장](../tests/test_credential.py) | 2026-12-16: [연결·내보내기·저장·로그오프](findings.md#분리-데스크톱) | 일부 확인([남은 일](roadmap.md#e4-분리-데스크톱-백업)) |
+| E4 분리 데스크톱 백업 | [연결 전 판정](../tests/test_desktop.py), [다른 화면의 대시보드](../tests/test_dashboard.py), [암호 저장](../tests/test_credential.py) | 2026-12-24: [연결·내보내기·저장·로그오프](findings.md#분리-데스크톱), 창 제목 표시줄의 아이콘, 계정이 잠겼을 때 연결이 거절되고 백업이 바뀌지 않음 | 일부 확인([남은 일](roadmap.md#e4-분리-데스크톱-백업)) |
 | E5 백업 폴더 지정·이동 | [백업 폴더](../tests/test_location.py) | 2026-12-16: 같은 드라이브 옮기기, 폴더 선택 창. 다른 드라이브로 옮기기는 실행하지 않음 | 일부 확인([남은 일](roadmap.md#e5-백업-폴더-지정이동)) |
 | E6 명령줄 상태 조회 | [상태 조회](../tests/test_agent_status.py), [규격 골든](../tests/test_status_golden.py) | 2026-12-20: 실제 백업 폴더의 `status --json` | 확인 |
-| E7 에이전트의 분리 데스크톱 백업 | [판정·옵션 검사](../tests/test_desktop.py), [상태 조회](../tests/test_agent_status.py) | 없음 | 미확인([남은 일](roadmap.md#e7-에이전트의-분리-데스크톱-백업)) |
-| E8 한 번에 갱신과 진행 현황 | [갱신·진행 현황](../tests/test_refresh.py) | 없음 | 미확인([남은 일](roadmap.md#e8-한-번에-갱신과-진행-현황)) |
+| E7 에이전트의 분리 데스크톱 백업 | [판정·옵션 검사](../tests/test_desktop.py), [상태 조회](../tests/test_agent_status.py) | 2026-12-24: `refresh`가 연 분리 데스크톱에서 `run`이 끝까지 돌고 종료 코드 0을 돌려준 뒤 로그오프 | 일부 확인([남은 일](roadmap.md#e7-에이전트의-분리-데스크톱-백업)) |
+| E8 한 번에 갱신과 진행 현황 | [갱신·진행 현황](../tests/test_refresh.py) | 2026-12-24: 분리 데스크톱 방식의 `refresh --mode full`로 목록 수집부터 검증까지 마침. 방 1,034개에서 메시지·첨부가 줄어든 방 없음 | 일부 확인([남은 일](roadmap.md#e8-한-번에-갱신과-진행-현황)) |
 | E9 대화 검색 | [검색](../tests/test_search.py) | 없음(로컬 파일만 읽는다) | 확인 |

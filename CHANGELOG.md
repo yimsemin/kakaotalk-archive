@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
 ### Added
 - 로컬 대시보드(`KakaoTalk-Archive.cmd`)와 명령줄.
 - 톡클라우드 방 목록 수집(`snapshot`).
