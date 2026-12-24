@@ -28,6 +28,7 @@ from .runner import EXIT_OK, EXIT_PROBLEM, EXIT_STOPPED
 
 ROOT = Path(__file__).resolve().parent.parent
 TITLE = "KakaoTalk Archive 분리 데스크톱 (닫으면 끝납니다 · 최소화하지 마세요)"
+ICON = Path(__file__).with_name("icon.ico")
 CONSOLE_TITLE = "KakaoTalk Archive 분리 데스크톱 — 이 창을 닫으면 분리 데스크톱도 끝납니다"
 JOB_TITLE = "카카오톡 백업 진행 중 - 닫지 마세요"  # desktop --run의 검은 창. 작업이 끝나면 JOB_DONE_TITLE로 바뀐다
 JOB_DONE_TITLE = "카카오톡 백업 끝 - 닫아도 됩니다"
@@ -47,7 +48,8 @@ READY_WAIT = 5  # 로그인한 뒤 안의 바탕 화면이 준비되기를 기�
 ENABLE_COMMAND = ("Add-Type -Namespace Native -Name Wts -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSEnableChildSessions(bool enable);'; "
                   "[Native.Wts]::WTSEnableChildSessions($true)")
 
-SM_CXSCREEN, SM_CYSCREEN = 0, 1
+SM_CXSCREEN, SM_CYSCREEN, SM_CXICON, SM_CXSMICON = 0, 1, 11, 49
+WM_SETICON, ICON_SMALL, ICON_BIG, IMAGE_ICON, LR_LOADFROMFILE = 0x80, 0, 1, 1, 0x10
 MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_SETFOREGROUND, IDYES = 0x4, 0x30, 0x100, 0x10000, 6
 WM_CLOSE, GWLP_WNDPROC = 0x10, -4
 # 연결이 끊긴 확장 이유: 로그오프(2, 12)나 다른 연결이 가져감(5)이면 이 창에서 끝내지 않는다
@@ -382,6 +384,19 @@ def _confirm_close(hwnd, may_close):
     return callback
 
 
+def _set_icon(hwnd) -> None:
+    """제목 표시줄과 작업 표시줄의 아이콘을 바꾼다. 읽지 못하면 Windows 기본 아이콘으로 둔다."""
+    user32 = ctypes.WinDLL("user32")
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    for kind, metric in ((ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)):
+        size = user32.GetSystemMetrics(metric)
+        icon = user32.LoadImageW(None, str(ICON), IMAGE_ICON, size, size, LR_LOADFROMFILE)
+        if icon:
+            user32.SendMessageW(hwnd, WM_SETICON, kind, icon)
+
+
 def create_window(width: int, height: int, visible: bool = True):
     """원격 데스크톱 컨트롤을 담은 창을 만들고 자식 세션용으로 설정한다(연결은 하지 않는다). (창 핸들, 컨트롤)."""
     import comtypes
@@ -405,6 +420,7 @@ def create_window(width: int, height: int, visible: bool = True):
         raise OSError(f"창을 만들지 못함 (Windows 오류 {ctypes.get_last_error()})")
     user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
     user32.SetWindowTextW(hwnd, TITLE)
+    _set_icon(hwnd)
 
     unknown = ctypes.POINTER(comtypes.IUnknown)()
     atl.AtlAxGetControl.argtypes = [wintypes.HWND, ctypes.POINTER(ctypes.POINTER(comtypes.IUnknown))]
